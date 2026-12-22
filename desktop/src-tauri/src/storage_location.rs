@@ -86,7 +86,7 @@ pub fn validate_target_localized(current: &Path, target: &Path, locale: &str) ->
     if target.exists() {
         let mut entries = fs::read_dir(target).map_err(|e| format!("cannot read {}: {}", target.display(), e))?;
         // A probe folder of ours can survive a locked file; it does not make the folder "used".
-        if entries.any(|e| !e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with(PROBE_PREFIX))) {
+        if entries.any(|e| !e.is_ok_and(|e| is_own_probe(&e.path()))) {
             return Err(crate::messages::empty_folder(locale).into());
         }
     }
@@ -94,6 +94,35 @@ pub fn validate_target_localized(current: &Path, target: &Path, locale: &str) ->
 }
 
 const PROBE_PREFIX: &str = ".lectra-check-";
+/// Everything `check_recordings_target` can leave inside its probe folder.
+const PROBE_FILES: &[&str] = &["a.sqlite3", "a.sqlite3-wal", "a.sqlite3-shm", "a.sqlite3-journal", "b.sqlite3"];
+
+/// A real folder named `.lectra-check-<uuid>` that holds nothing but the probe's own files.
+/// Anything else belongs to the user and must not be touched.
+fn is_own_probe(path: &Path) -> bool {
+    let named = path
+        .file_name()
+        .and_then(|n| n.to_str()?.strip_prefix(PROBE_PREFIX))
+        .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+    named
+        && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+        && fs::read_dir(path).is_ok_and(|mut entries| {
+            entries.all(|e| {
+                e.is_ok_and(|e| {
+                    e.file_type().is_ok_and(|t| t.is_file())
+                        && PROBE_FILES.iter().any(|name| e.file_name() == *name)
+                })
+            })
+        })
+}
+
+/// Never recursive: a file that appeared meanwhile keeps the folder.
+fn remove_probe(probe: &Path) {
+    for name in PROBE_FILES {
+        let _ = fs::remove_file(probe.join(name));
+    }
+    let _ = fs::remove_dir(probe);
+}
 
 /// SQLite's WAL mode does not work over a network filesystem.
 #[cfg(windows)]
@@ -144,8 +173,8 @@ fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
         return Err(crate::messages::network_location(locale).into());
     }
     for entry in fs::read_dir(target).into_iter().flatten().flatten() {
-        if entry.file_name().to_string_lossy().starts_with(PROBE_PREFIX) {
-            let _ = fs::remove_dir_all(entry.path());
+        if is_own_probe(&entry.path()) {
+            remove_probe(&entry.path());
         }
     }
     let probe = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
@@ -158,7 +187,7 @@ fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
         db.close().map_err(|(_, e)| e.to_string())?;
         fs::rename(probe.join("a.sqlite3"), probe.join("b.sqlite3")).map_err(|e| e.to_string())
     })();
-    let _ = fs::remove_dir_all(&probe);
+    remove_probe(&probe);
     result.map_err(|e| crate::messages::unusable_location(locale, &e))
 }
 
@@ -285,6 +314,28 @@ pub fn run_cleanup(app_dir: &Path, active_recordings: &Path, active_models: &Pat
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_our_own_probe_leftovers_are_ignored_and_removed() {
+        let d = tempfile::tempdir().unwrap();
+        let (cur, target) = (d.path().join("cur"), d.path().join("new"));
+        let own = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&own).unwrap();
+        fs::write(own.join("a.sqlite3"), b"x").unwrap();
+        validate_target(&cur, &target).unwrap();
+        check_recordings_target(&target, "ja").unwrap();
+        assert!(!own.exists());
+
+        for name in [format!("{PROBE_PREFIX}notes"), format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4())] {
+            let user = target.join(name);
+            fs::create_dir_all(&user).unwrap();
+            fs::write(user.join("thesis.txt"), b"x").unwrap();
+            assert!(validate_target(&cur, &target).is_err());
+            check_recordings_target(&target, "ja").unwrap();
+            assert!(user.join("thesis.txt").exists());
+            fs::remove_dir_all(&user).unwrap();
+        }
+    }
 
     #[test]
     fn rejects_same_nested_and_non_empty_targets() {
