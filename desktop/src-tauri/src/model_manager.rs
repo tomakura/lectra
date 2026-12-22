@@ -908,6 +908,10 @@ impl CurlBody {
             use std::os::windows::process::CommandExt;
             command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
         }
+        // Filtered networks often block the certificate revocation servers, which Schannel treats
+        // as a failure. The certificate itself is still verified.
+        #[cfg(windows)]
+        command.arg("--ssl-revoke-best-effort");
         let mut child = command
             .args([
                 "--speed-limit",

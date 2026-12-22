@@ -1,7 +1,7 @@
 //! Provision isolated Python environments only on explicit setup / model download.
 use crate::asr_runtime::{hidden_command, run_cancellable};
 use crate::commands::{blocking, lock};
-use crate::model_manager::{sha256_file, system_tool, DownloadBody, HttpDownloader, ModelDownloader};
+use crate::model_manager::{sha256_file, DownloadBody, HttpDownloader, ModelDownloader};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -107,18 +107,13 @@ fn install(app: &Path, moon: bool, cancel: &AtomicBool, progress: impl Fn(u8)) -
         return Err("uv SHA-256 mismatch".into());
     }
     let exe = if cfg!(windows) { "uv.exe" } else { "uv" };
-    run(hidden_command(system_tool("tar"))
-        .arg("-xf")
-        .arg(&archive)
-        .arg("-C")
-        .arg(tmp.path())
-        .args(["--strip-components", "2"])
-        .arg(format!("uv-0.9.18.data/scripts/{exe}")), cancel)?;
+    extract_uv(&archive, &format!("uv-0.9.18.data/scripts/{exe}"), &tmp.path().join(exe))?;
     let uv = || {
         let mut cmd = hidden_command(tmp.path().join(exe));
         cmd.current_dir(tmp.path())
             .env("UV_PYTHON_INSTALL_DIR", dir.join("python"))
-            .args(["--no-config", "--no-cache"]);
+            // `--native-tls`: trust the OS store, so school / company TLS inspection works.
+            .args(["--no-config", "--no-cache", "--native-tls"]);
         cmd
     };
     progress(1);
@@ -191,6 +186,21 @@ fn pinned_packages(requirements: &str) -> Vec<&str> {
         .collect()
 }
 
+/// Take the `uv` executable out of its wheel (a zip archive).
+fn extract_uv(wheel: &Path, entry: &str, target: &Path) -> Result<(), String> {
+    let io = |e: std::io::Error| e.to_string();
+    let mut zip = zip::ZipArchive::new(fs::File::open(wheel).map_err(io)?).map_err(|e| e.to_string())?;
+    let mut source = zip.by_name(entry).map_err(|e| e.to_string())?;
+    let mut out = fs::File::create(target).map_err(io)?;
+    std::io::copy(&mut source, &mut out).map_err(io)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        out.set_permissions(fs::Permissions::from_mode(0o755)).map_err(io)?;
+    }
+    Ok(())
+}
+
 /// The installed runtime has the packages this version needs. Hashes were checked on install and
 /// are not compared: listing wheels for another OS must not invalidate a working runtime.
 pub fn moonshine_installed(app: &Path) -> bool {
@@ -235,6 +245,7 @@ pub fn ensure_moonshine_localized(app: &Path, cancel: &AtomicBool, locale: &str)
     {
         return Err(issue);
     }
+    crate::asr_runtime::require_vc_runtime()?;
     static INSTALL: Mutex<()> = Mutex::new(());
     let _guard = loop {
         match INSTALL.try_lock() {

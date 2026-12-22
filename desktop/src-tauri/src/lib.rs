@@ -12,6 +12,8 @@ pub mod llm_runtime;
 pub mod local_summary;
 mod live_recording;
 mod moonshine;
+mod opus_chunk;
+mod playback_timeline;
 mod python_runtime;
 pub mod model_manager;
 pub mod models;
@@ -95,8 +97,13 @@ fn open_store(candidates: &[PathBuf]) -> Result<(LocalStore, PathBuf), String> {
     let mut errors = Vec::new();
     for dir in candidates {
         let recordings = storage_location::recordings_dir(dir);
+        let chosen = storage_location::read_pointer(dir).recordings_dir.is_some();
+        if chosen && !recordings.is_dir() {
+            return Err(unavailable_storage(&recordings));
+        }
         match LocalStore::open(&recordings) {
             Ok(store) => return Ok((store, dir.clone())),
+            Err(e) if chosen => return Err(format!("{}\n{e}", unavailable_storage(&recordings))),
             Err(e) => errors.push(format!("{}: {}", recordings.display(), e)),
         }
     }
@@ -104,6 +111,13 @@ fn open_store(candidates: &[PathBuf]) -> Result<(LocalStore, PathBuf), String> {
         errors.push("no user data directory could be determined".into());
     }
     Err(errors.join("\n"))
+}
+
+fn unavailable_storage(path: &Path) -> String {
+    format!(
+        "保存先が見つかりません。ドライブやネットワークを接続してから、もう一度起動してください。\nThe storage folder is unavailable. Reconnect the drive or network, then start Lectra again.\n{}",
+        path.display()
+    )
 }
 
 /// Fatal start-up error: tell the user with a native dialog instead of panicking.
@@ -157,6 +171,7 @@ pub fn run() {
             if let Err(e) = state.asr_runtime.update_on_startup() {
                 eprintln!("[lectra] CrispASR update check failed: {e}");
             }
+            session_audio::purge_cached_wavs(&data_dir.join("cache").join("playback"));
             app.manage(state);
             let cleanup = app.handle().clone();
             std::thread::Builder::new().name("lectra-retention".into()).spawn(move || {

@@ -21,6 +21,9 @@ cpal = "0.15"
 hex = "0.4"
 # OS secure store for cloud API keys (macOS Keychain / Windows Credential Manager / Linux Secret Service & keyutils).
 keyring = { version = "3", features = ["apple-native", "windows-native", "linux-native-sync-persistent", "crypto-rust"] }
+# Recorded chunks are stored as Ogg Opus. libopus is bundled and built with CMake.
+ogg = "0.9"
+opusic-sys = "0.7"
 rfd = "0.15"
 rusqlite = { version = "0.32", features = ["bundled", "modern_sqlite"] }
 serde = { version = "1", features = ["derive"] }
@@ -31,6 +34,9 @@ tauri = { version = "2", features = [] }
 tauri-plugin-process = "2"
 tauri-plugin-updater = "2"
 thiserror = "2"
+# Archives are unpacked in-process: the OS tar mishandles non-ASCII paths on Windows and GNU tar
+# cannot read zip.
+zip = { version = "2", default-features = false, features = ["deflate"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [target.'cfg(unix)'.dependencies]

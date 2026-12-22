@@ -92,6 +92,68 @@ pub fn validate_target_localized(current: &Path, target: &Path, locale: &str) ->
     Ok(())
 }
 
+/// SQLite's WAL mode does not work over a network filesystem.
+#[cfg(windows)]
+fn is_network_location(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::{Component, Prefix};
+    use windows_sys::Win32::Storage::FileSystem::GetDriveTypeW;
+    const DRIVE_REMOTE: u32 = 4;
+    let Some(Component::Prefix(prefix)) = path.components().next() else { return false };
+    match prefix.kind() {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => {
+            let root = format!("{}:\\", letter as char);
+            let wide: Vec<u16> = std::ffi::OsStr::new(&root).encode_wide().chain([0]).collect();
+            // SAFETY: `wide` is a NUL-terminated string that outlives the call.
+            unsafe { GetDriveTypeW(wide.as_ptr()) == DRIVE_REMOTE }
+        }
+        _ => false,
+    }
+}
+
+#[cfg(unix)]
+fn is_network_location(path: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(path) = std::ffi::CString::new(path.as_os_str().as_bytes()) else { return false };
+    // SAFETY: `path` is NUL-terminated and `info` is a plain C struct filled by the call.
+    let info = unsafe {
+        let mut info: libc::statfs = std::mem::zeroed();
+        if libc::statfs(path.as_ptr(), &mut info) != 0 {
+            return false;
+        }
+        info
+    };
+    #[cfg(target_os = "macos")]
+    {
+        info.f_flags & libc::MNT_LOCAL as u32 == 0
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        // NFS, CIFS, SMB2 (linux/magic.h).
+        matches!(info.f_type as u32, 0x6969 | 0xFF53_4D42 | 0xFE53_4D42)
+    }
+}
+
+/// Try what recording needs (path resolution, WAL database, rename) in the existing folder `target`.
+fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
+    if is_network_location(target) {
+        return Err(crate::messages::network_location(locale).into());
+    }
+    let probe = target.join(format!(".lectra-check-{}", uuid::Uuid::new_v4()));
+    let result = (|| -> Result<(), String> {
+        fs::create_dir(&probe).map_err(|e| e.to_string())?;
+        fs::canonicalize(&probe).map_err(|e| e.to_string())?;
+        let db = rusqlite::Connection::open(probe.join("a.sqlite3")).map_err(|e| e.to_string())?;
+        db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
+        db.execute_batch("CREATE TABLE t(x); INSERT INTO t VALUES(1);").map_err(|e| e.to_string())?;
+        db.close().map_err(|(_, e)| e.to_string())?;
+        fs::rename(probe.join("a.sqlite3"), probe.join("b.sqlite3")).map_err(|e| e.to_string())
+    })();
+    let _ = fs::remove_dir_all(&probe);
+    result.map_err(|e| crate::messages::unusable_location(locale, &e))
+}
+
 /// Recursive copy; returns the total bytes copied. Every file's size is verified.
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<u64> {
     if src.is_file() {
@@ -123,7 +185,14 @@ pub fn move_recordings(app_dir: &Path, target: &Path, checkpoint: impl FnOnce() 
 pub fn move_recordings_localized(app_dir: &Path, target: &Path, checkpoint: impl FnOnce() -> Result<(), String>, locale: &str) -> Result<u64, String> {
     let current = recordings_dir(app_dir);
     validate_target_localized(&current, target, locale)?;
+    let existed = target.exists();
     fs::create_dir_all(target).map_err(|e| format!("cannot create {}: {}", target.display(), e))?;
+    if let Err(e) = check_recordings_target(target, locale) {
+        if !existed {
+            let _ = fs::remove_dir(target); // only when still empty
+        }
+        return Err(e);
+    }
     checkpoint()?;
     let mut total = 0;
     let copied = (|| -> io::Result<()> {
@@ -255,6 +324,14 @@ mod tests {
         assert!(app.join("runtimes/keep").exists(), "app-folder files are never touched");
         assert!(read_pointer(&app).cleanup.is_empty());
         assert!(target.join("archive.sqlite3").exists());
+    }
+
+    #[test]
+    fn target_check_leaves_nothing_behind_and_rejects_read_only() {
+        let d = tempfile::tempdir().unwrap();
+        check_recordings_target(d.path(), "ja").unwrap();
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 0);
+        assert!(check_recordings_target(&d.path().join("missing"), "en").unwrap_err().contains("another drive"));
     }
 
     #[test]

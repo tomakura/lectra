@@ -127,6 +127,16 @@ impl LlamaVariant {
         }
     }
 
+    /// The CPU build to use when this Vulkan build does not work on the machine.
+    fn cpu_fallback(self) -> Option<Self> {
+        match self {
+            Self::WindowsVulkan => Some(Self::WindowsCpu),
+            Self::LinuxVulkan => Some(Self::LinuxCpu),
+            Self::LinuxVulkanArm64 => Some(Self::LinuxArm64),
+            _ => None,
+        }
+    }
+
     fn exe_name(self) -> &'static str {
         match self {
             Self::WindowsVulkan | Self::WindowsCpu => "llama-server.exe",
@@ -198,12 +208,16 @@ struct CurrentPointer {
 
 /// The installed `llama-server` executable, if any.
 pub fn installed_exe(data_dir: &Path) -> Option<PathBuf> {
+    installed(data_dir).map(|(_, exe)| exe)
+}
+
+fn installed(data_dir: &Path) -> Option<(LlamaVariant, PathBuf)> {
     let root = runtime_root(data_dir);
     let current: CurrentPointer = serde_json::from_slice(&fs::read(root.join(CURRENT_FILE)).ok()?).ok()?;
     let dir = root.join(current.variant.id());
     let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join(MANIFEST_FILE)).ok()?).ok()?;
     let exe = dir.join(&manifest.exe);
-    exe.is_file().then_some(exe)
+    exe.is_file().then_some((current.variant, exe))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -214,6 +228,8 @@ pub struct LlmRuntimeStatus {
     pub supported: bool,
     /// Installed variant, or the one being installed / that would be installed.
     pub variant: Option<LlamaVariant>,
+    /// The Vulkan build did not work on this machine, so the CPU build is installed instead.
+    pub cpu_fallback: bool,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub error: Option<String>,
@@ -305,23 +321,24 @@ impl LlmRuntime {
 
     pub fn status(&self) -> LlmRuntimeStatus {
         let i = lock(&self.inner);
-        let installed = installed_exe(&self.data_dir).is_some();
+        let current = installed(&self.data_dir).map(|(variant, _)| variant);
         let busy = i.state.is_active() || i.handle.as_ref().is_some_and(|h| !h.is_finished());
         let state = if busy {
             i.state
-        } else if installed {
+        } else if current.is_some() {
             RuntimeInstallState::Installed
         } else if i.state == RuntimeInstallState::Installed {
             RuntimeInstallState::NotInstalled
         } else {
             i.state
         };
-        let variant = i.variant.or_else(detect_variant);
+        let variant = if busy { i.variant } else { current.or(i.variant) }.or_else(detect_variant);
         LlmRuntimeStatus {
             state,
             build: LLAMA_CPP_BUILD.into(),
             supported: detect_variant().is_some(),
             variant,
+            cpu_fallback: current.is_some() && current == detect_variant().and_then(LlamaVariant::cpu_fallback),
             downloaded_bytes: i.downloaded,
             total_bytes: variant.map_or(0, |v| v.asset().bytes),
             error: i.error.clone(),
@@ -336,11 +353,14 @@ impl LlmRuntime {
 
     pub fn start_install_localized(self: &Arc<Self>, locale: &str) -> Result<LlmRuntimeStatus, String> {
         let variant = detect_variant().ok_or(crate::messages::builtin_unsupported(locale))?;
+        if installed_exe(&self.data_dir).is_some() {
+            return Ok(self.status()); // possibly the CPU fallback: keep it
+        }
         self.start_install_from(variant, format!("{}/{}", RELEASE_BASE_URL, variant.asset().file_name))
     }
 
     pub(crate) fn start_install_from(self: &Arc<Self>, variant: LlamaVariant, url: String) -> Result<LlmRuntimeStatus, String> {
-        if installed_exe(&self.data_dir).is_some() {
+        if installed(&self.data_dir).is_some_and(|(current, _)| current == variant) {
             return Ok(self.status());
         }
         {
@@ -521,8 +541,34 @@ impl LlmRuntime {
 
     /// Start (or reuse) `llama-server` for `model` and wait until it answers. The lease keeps
     /// the server from being stopped as idle until it is dropped.
+    ///
+    /// A Vulkan loader does not prove that the GPU driver works. When the Vulkan server cannot
+    /// load the model, the CPU build is installed and kept if it can.
     pub fn ensure_server(self: &Arc<Self>, model: &Path) -> Result<(LlmEndpoint, LlmLease), String> {
         let exe = self.ensure_installed(INSTALL_TIMEOUT)?;
+        crate::asr_runtime::require_vc_runtime()?;
+        let error = match self.start_server(&exe, model) {
+            Err(e) if model.is_file() => e,
+            result => return result,
+        };
+        let Some((gpu, cpu)) = installed(&self.data_dir).and_then(|(v, _)| Some((v, v.cpu_fallback()?))) else {
+            return Err(error);
+        };
+        eprintln!("[lectra] {} llama.cpp failed, trying {}: {error}", gpu.id(), cpu.id());
+        self.start_install_from(cpu, format!("{}/{}", RELEASE_BASE_URL, cpu.asset().file_name))?;
+        self.wait(INSTALL_TIMEOUT);
+        match installed(&self.data_dir) {
+            Some((variant, exe)) if variant == cpu => self.start_server(&exe, model).map_err(|e| {
+                // Not the GPU's fault (e.g. a broken model): go back to the faster build.
+                let root = runtime_root(&self.data_dir);
+                let _ = write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant: gpu });
+                e
+            }),
+            _ => Err(error),
+        }
+    }
+
+    fn start_server(self: &Arc<Self>, exe: &Path, model: &Path) -> Result<(LlmEndpoint, LlmLease), String> {
         if !model.is_file() {
             return Err(format!("model file {} is missing; download the model again", model.display()));
         }
@@ -546,7 +592,7 @@ impl LlmRuntime {
         let logs = self.data_dir.join("logs");
         let _ = fs::create_dir_all(&logs);
         let log_file = logs.join("llama-server.log");
-        let mut cmd = Command::new(&exe);
+        let mut cmd = Command::new(exe);
         cmd.arg("-m")
             .arg(model)
             .args(["--host", "127.0.0.1", "--port", &port.to_string()])
@@ -657,6 +703,38 @@ mod tests {
         let err = rt.ensure_server(&dir.path().join("m.gguf")).err().unwrap();
         assert!(err.contains("not installed"), "{err}");
         assert_eq!(rt.status().state, RuntimeInstallState::Failed, "an install was attempted");
+        assert_eq!(rt.in_use.load(Ordering::SeqCst), 0);
+    }
+
+    /// A fake Vulkan build that always exits: the CPU build is requested, and since it cannot be
+    /// installed here the original error is reported and the Vulkan build stays selected.
+    #[cfg(unix)]
+    #[test]
+    fn broken_vulkan_build_falls_back_to_cpu() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let root = runtime_root(dir.path());
+        let target = root.join(LlamaVariant::LinuxVulkan.id());
+        fs::create_dir_all(&target).unwrap();
+        fs::write(target.join("llama-server"), "#!/bin/sh\necho vulkan-crash >&2\nexit 1\n").unwrap();
+        fs::set_permissions(target.join("llama-server"), fs::Permissions::from_mode(0o755)).unwrap();
+        let manifest = Manifest {
+            variant: LlamaVariant::LinuxVulkan,
+            build: LLAMA_CPP_BUILD.into(),
+            sha256: String::new(),
+            bytes: 0,
+            exe: "llama-server".into(),
+            installed_at: String::new(),
+        };
+        write_json_atomic(&target.join(MANIFEST_FILE), &manifest).unwrap();
+        write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant: LlamaVariant::LinuxVulkan }).unwrap();
+        let model = dir.path().join("m.gguf");
+        fs::write(&model, b"x").unwrap();
+        let rt = LlmRuntime::new(dir.path(), Arc::new(Fixed(vec![])));
+        let err = rt.ensure_server(&model).err().unwrap();
+        assert!(err.contains("vulkan-crash"), "{err}");
+        assert_eq!(lock(&rt.inner).variant, Some(LlamaVariant::LinuxCpu), "the CPU build was requested");
+        assert_eq!(installed(dir.path()).unwrap().0, LlamaVariant::LinuxVulkan);
         assert_eq!(rt.in_use.load(Ordering::SeqCst), 0);
     }
 

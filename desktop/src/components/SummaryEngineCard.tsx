@@ -527,7 +527,13 @@ export function BuiltinRuntimeRow({ locale, runtime, statusOnly = false }: {
       <div className="row-between">
         <div className="stack-xs">
           <span className="section-label">{t.runtimeTitle}</span>
-          {runtime.installed && <span className="muted">{msgs.models.python.ready}</span>}
+          {runtime.installed && (
+            <span className="muted">
+              {runtime.status?.cpu_fallback
+                ? msgs.summaryEngine.runtimeCpuFallback
+                : msgs.models.python.ready}
+            </span>
+          )}
           {!runtime.installed && !runtime.active && runtime.status?.supported && (
             <span className="muted tabular-nums">
               {statusOnly

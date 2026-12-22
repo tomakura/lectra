@@ -1154,7 +1154,7 @@ pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Allowed stored audio container extensions (M1: never derived from untrusted free text).
-pub const ALLOWED_AUDIO_EXTS: &[&str] = &["flac", "wav", "mp3", "ogg", "m4a", "mov", "aac"];
+pub const ALLOWED_AUDIO_EXTS: &[&str] = &["flac", "wav", "mp3", "ogg", "opus", "m4a", "mov", "aac"];
 
 /// `track_id` must match `^[a-zA-Z0-9_-]{1,32}$` (it becomes a directory name).
 pub fn validate_track_id(track_id: &str) -> StorageResult<()> {
@@ -1207,6 +1207,21 @@ pub(crate) fn sync_dir(dir: &Path) {
     let _ = dir;
 }
 
+/// On Windows a scanner or sync client can hold a just-written file for a moment.
+fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut attempts = 0;
+    loop {
+        match fs::rename(from, to) {
+            // 5 = access denied, 32 = sharing violation.
+            Err(e) if cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32)) && attempts < 10 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            result => return result,
+        }
+    }
+}
+
 /// Durable atomic write: temp file → write → `sync_all` → rename → fsync parent dir (M2).
 pub(crate) fn write_file_durable(path: &Path, bytes: &[u8]) -> StorageResult<()> {
     let parent = path
@@ -1223,7 +1238,7 @@ pub(crate) fn write_file_durable(path: &Path, bytes: &[u8]) -> StorageResult<()>
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f);
-        fs::rename(&tmp, path)?;
+        rename_retrying(&tmp, path)?;
         Ok(())
     })();
     if res.is_err() {

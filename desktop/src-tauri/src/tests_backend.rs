@@ -970,6 +970,24 @@ fn live_capture_persists_chunks_on_pause_and_stop_and_plays_back() {
     let pcm = parse_pcm_wav(&audio.bytes).unwrap();
     assert_eq!((pcm.sample_rate, pcm.channels), (16_000, 1));
     assert!((audio.duration_ms.unwrap() - 36_000).abs() <= 10);
+    // The URI scheme serves the same bytes without writing an audio file.
+    let prepared = state.prepare_session_audio(&s.session_id).unwrap();
+    assert_eq!((prepared.bytes, prepared.damaged_chunks), (audio.bytes.len() as u64, 0));
+    let get = |range: Option<&str>| {
+        let mut request = tauri::http::Request::builder().uri(format!("lectra-audio://localhost/{}", s.session_id));
+        if let Some(range) = range {
+            request = request.header("range", range);
+        }
+        crate::commands::serve_playback(&state, &request.body(Vec::new()).unwrap())
+    };
+    let whole = get(None);
+    assert_eq!(whole.status(), 200);
+    assert!(whole.body() == &audio.bytes);
+    let part = get(Some("bytes=959000-970000")); // across the first chunk boundary
+    assert_eq!(part.status(), 206);
+    assert_eq!(part.headers()["content-range"], format!("bytes 959000-970000/{}", audio.bytes.len()));
+    assert!(part.body()[..] == audio.bytes[959_000..=970_000]);
+    assert_eq!(get(Some(&format!("bytes={}-", audio.bytes.len()))).status(), 416);
     assert!(state.audio_level().history.iter().all(|&level| level == 0.0), "no capture after stop");
 }
 

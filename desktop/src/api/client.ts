@@ -379,6 +379,8 @@ export interface LlmRuntimeStatus {
   /** This OS has a llama.cpp build Lectra can install. */
   supported: boolean;
   variant: string | null;
+  /** The GPU build did not work here, so the CPU build is used. */
+  cpu_fallback: boolean;
   downloaded_bytes: number;
   total_bytes: number;
   error: string | null;
@@ -691,6 +693,8 @@ export interface SessionAudio {
   /** Streamed playback URL (`lectra-audio` URI scheme, byte ranges). */
   src: string;
   waveformPeaks: number[] | null;
+  /** Stored chunks that cannot be read and play as silence. */
+  damagedChunks: number;
 }
 
 // ---------- Browser-only Demo State (NEVER used when isTauriRuntime() is true) ----------
@@ -1079,6 +1083,7 @@ let demoLlmRuntime: LlmRuntimeStatus = {
   build: "demo",
   supported: true,
   variant: "windows-vulkan",
+  cpu_fallback: false,
   downloaded_bytes: 0,
   total_bytes: 38_599_391,
   error: null,
@@ -1716,7 +1721,7 @@ export const desktopApi = {
   },
 
   /**
-   * Prepare (assemble once, cached on disk) the session's playback audio and return a streamed
+   * Prepare the session's playback audio and return a streamed
    * URL. The bytes are never sent through IPC, so a 90-minute lecture opens instantly.
    */
   async readSessionAudio(sessionId: string): Promise<SessionAudio | null> {
@@ -1726,12 +1731,14 @@ export const desktopApi = {
       bytes: number;
       version: string;
       waveform_peaks: number[] | null;
+      damaged_chunks: number;
     }>("prepare_session_audio", { sessionId });
     if (!audio.bytes) return null;
     const { convertFileSrc } = await import("@tauri-apps/api/core");
     return {
       src: `${convertFileSrc(sessionId, "lectra-audio")}?v=${encodeURIComponent(audio.version)}`,
       waveformPeaks: audio.waveform_peaks,
+      damagedChunks: audio.damaged_chunks,
     };
   },
 

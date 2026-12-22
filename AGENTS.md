@@ -79,7 +79,7 @@ pnpm build:schema            # @lectra/schema を先にビルド（typecheck/bui
 pnpm typecheck               # schema → desktop → server-web の型チェック
 pnpm dev:desktop             # ブラウザで UI のみ確認（http://localhost:1420, デモ状態）
 cd desktop && pnpm tauri dev # Tauri アプリとして起動
-cd desktop/src-tauri && cargo test     # Rust テスト
+cd desktop/src-tauri && cargo test     # Rust テスト（同梱 libopus のビルドに CMake が必要）
 cd desktop/worker && uv sync --extra dev && uv run pytest   # ワーカーテスト
 cd shared/python && uv sync --extra dev && uv run pytest    # lectra-core テスト
 ```

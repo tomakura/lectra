@@ -9,18 +9,20 @@
 
 use crate::audio_capture::{encode_wav_pcm16, parse_pcm_wav};
 use crate::models::AudioChunk;
+use crate::playback_timeline::{Layout, Timeline};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::Arc;
 use thiserror::Error;
 
 /// Upper bound for the assembled payload (it is built in memory before being cached on disk).
 pub const MAX_PLAYBACK_BYTES: u64 = 768 * 1024 * 1024;
 /// Silence inserted for a single gap is capped (corrupt metadata must not allocate GBs).
-const MAX_GAP_MS: i64 = 6 * 60 * 60 * 1000;
+pub(crate) const MAX_GAP_MS: i64 = 6 * 60 * 60 * 1000;
 const WAVEFORM_POINTS: usize = 4_096;
 
 #[derive(Debug, Error)]
@@ -107,8 +109,13 @@ pub fn assemble(chunks: &[AudioChunk], session_dir: &Path, tmp_dir: &Path) -> Re
 
     let files: Vec<Vec<u8>> = ordered
         .iter()
-        .map(|c| chunk_file(session_dir, c).and_then(|p| Ok(fs::read(p)?)))
+        .map(|c| chunk_file(session_dir, c).and_then(|p| Ok(crate::opus_chunk::read_chunk(&p)?)))
         .collect::<Result<_, _>>()?;
+    // Stored chunks may be compressed: apply the limit to the decoded size as well.
+    let decoded: u64 = files.iter().map(|b| b.len() as u64).sum();
+    if decoded > MAX_PLAYBACK_BYTES {
+        return Err(SessionAudioError::TooLarge(decoded));
+    }
 
     if files.iter().all(|b| parse_pcm_wav(b).is_some()) {
         let mut tracks: Vec<&str> = ordered.iter().map(|c| c.track_id.as_str()).collect();
@@ -225,7 +232,7 @@ fn mix_tracks(tracks: &[&str], ordered: &[&AudioChunk], files: &[Vec<u8>]) -> Re
     })
 }
 
-fn ms_to_frames(ms: i64, rate: u32) -> usize {
+pub(crate) fn ms_to_frames(ms: i64, rate: u32) -> usize {
     (ms.max(0) as u64 * rate as u64 / 1000) as usize
 }
 
@@ -288,14 +295,17 @@ fn convert_with_ffmpeg(src: &Path, tmp_dir: &Path) -> Option<Vec<u8>> {
     bytes.filter(|b| parse_pcm_wav(b).is_some() && (b.len() as u64) <= MAX_PLAYBACK_BYTES)
 }
 
-/// Playable audio on disk, served to the WebView by the `lectra-audio` URI scheme (byte ranges)
-/// instead of being base64-encoded through IPC. Long lectures (90 min ≈ 170 MB of PCM) used to
-/// block the session screen for many seconds; the file is now assembled once, cached, and
-/// streamed on demand.
+/// Playable audio, served to the WebView by the `lectra-audio` URI scheme (byte ranges).
+/// Recordings are decoded on demand (`timeline`) and only their layout and waveform are cached;
+/// imports are served from `path`: the original, or its cached WAV conversion.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PreparedAudio {
     #[serde(skip)]
     pub path: PathBuf,
+    #[serde(skip)]
+    pub timeline: Option<Arc<Timeline>>,
+    /// Stored chunks that cannot be read and are played as silence.
+    pub damaged_chunks: usize,
     pub mime_type: String,
     pub bytes: u64,
     pub duration_ms: Option<i64>,
@@ -307,6 +317,8 @@ pub struct PreparedAudio {
 
 #[derive(Serialize, Deserialize)]
 struct CacheMeta {
+    #[serde(default)]
+    timeline: Option<Layout>,
     file: String,
     mime_type: String,
     bytes: u64,
@@ -337,7 +349,52 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
-/// Return the cached playback file for `chunks`, assembling it on the first request.
+fn write_meta(path: &Path, meta: &CacheMeta) -> Result<(), SessionAudioError> {
+    let json = serde_json::to_vec(meta).map_err(|e| SessionAudioError::Unsupported(e.to_string()))?;
+    Ok(write_atomic(path, &json)?)
+}
+
+/// Empty the session's cache folder: files for an older chunk set are no longer valid.
+fn reset_cache(cache_dir: &Path) -> std::io::Result<()> {
+    if cache_dir.is_dir() {
+        for entry in fs::read_dir(cache_dir)?.flatten() {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
+    fs::create_dir_all(cache_dir)
+}
+
+/// Delete the playback WAVs under `root` (`<app>/cache/playback`): copies left by versions that
+/// cached whole recordings, and conversions of imported files, which are made again on demand.
+pub fn purge_cached_wavs(root: &Path) {
+    for session in fs::read_dir(root).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(session.path()).into_iter().flatten().flatten() {
+            if entry.path().extension().is_some_and(|e| e == "wav") {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+}
+
+fn extension(chunk: &AudioChunk) -> Option<&str> {
+    Path::new(&chunk.relative_path).extension()?.to_str()
+}
+
+fn prepared_timeline(timeline: Timeline, version: String, peaks: Option<Vec<f32>>, damaged: usize) -> PreparedAudio {
+    PreparedAudio {
+        path: PathBuf::new(),
+        damaged_chunks: damaged,
+        mime_type: "audio/wav".into(),
+        bytes: timeline.len(),
+        duration_ms: Some(timeline.duration_ms()),
+        converted: true,
+        version,
+        waveform_peaks: peaks,
+        timeline: Some(Arc::new(timeline)),
+    }
+}
+
+/// Playable audio for `chunks`; the layout, waveform and any conversion are cached.
 /// `cache_dir` is the per-session cache folder (derived data; safe to delete at any time).
 /// The original chunks are only read, never modified.
 pub fn prepare_playback(
@@ -355,6 +412,9 @@ pub fn prepare_playback(
         .ok()
         .and_then(|b| serde_json::from_slice::<CacheMeta>(&b).ok())
     {
+        if let Some(layout) = hit.timeline {
+            return Ok(prepared_timeline(Timeline::new(layout, session_dir), version, hit.waveform_peaks, 0));
+        }
         let path = if hit.file.is_empty() {
             // Served straight from the original (compressed import): no copy was made.
             chunk_file(session_dir, &chunks[0])?
@@ -364,6 +424,8 @@ pub fn prepare_playback(
         if fs::metadata(&path).map(|m| m.len() == hit.bytes).unwrap_or(false) {
             return Ok(PreparedAudio {
                 path,
+                timeline: None,
+                damaged_chunks: 0,
                 mime_type: hit.mime_type,
                 bytes: hit.bytes,
                 duration_ms: hit.duration_ms,
@@ -387,16 +449,32 @@ pub fn prepare_playback(
         }
     }
 
+    // A single WAV is an import (or a very short old recording) and plays as it is.
+    let recorded = chunks.iter().all(|c| matches!(extension(c), Some("opus" | "wav")))
+        && (chunks.len() > 1 || extension(&chunks[0]) == Some("opus"));
+    if recorded {
+        let (timeline, damaged) = Timeline::build(chunks, session_dir)?;
+        let peaks = Some(timeline.waveform_peaks(WAVEFORM_POINTS));
+        // Not cached while something is unreadable: the drive or sync client may recover.
+        if damaged == 0 {
+            reset_cache(cache_dir)?;
+            write_meta(&meta_path, &CacheMeta {
+                timeline: Some(timeline.layout.clone()),
+                file: String::new(),
+                mime_type: "audio/wav".into(),
+                bytes: timeline.len(),
+                duration_ms: Some(timeline.duration_ms()),
+                converted: true,
+                waveform_peaks: peaks.clone(),
+            })?;
+        }
+        return Ok(prepared_timeline(timeline, version, peaks, damaged));
+    }
+
     let audio = assemble(chunks, session_dir, tmp_dir)?;
     let peaks = audio.waveform_peaks();
-    let is_original_import = !audio.converted && chunks.len() == 1 && parse_pcm_wav(&audio.bytes).is_none();
-    // Fresh cache: older versions of this session's playback file are no longer valid.
-    if cache_dir.is_dir() {
-        for entry in fs::read_dir(cache_dir)?.flatten() {
-            let _ = fs::remove_file(entry.path());
-        }
-    }
-    fs::create_dir_all(cache_dir)?;
+    let is_original_import = !audio.converted && chunks.len() == 1 && chunks[0].start_ms <= 0;
+    reset_cache(cache_dir)?;
     let (path, file) = if is_original_import {
         (chunk_file(session_dir, &chunks[0])?, String::new())
     } else {
@@ -405,19 +483,23 @@ pub fn prepare_playback(
         write_atomic(&path, &audio.bytes)?;
         (path, name)
     };
+    let bytes = fs::metadata(&path)?.len();
     let meta = CacheMeta {
+        timeline: None,
         file,
         mime_type: audio.mime_type.clone(),
-        bytes: audio.bytes.len() as u64,
+        bytes,
         duration_ms: audio.duration_ms,
         converted: audio.converted,
         waveform_peaks: peaks.clone(),
     };
-    write_atomic(&meta_path, &serde_json::to_vec(&meta).map_err(|e| SessionAudioError::Unsupported(e.to_string()))?)?;
+    write_meta(&meta_path, &meta)?;
     Ok(PreparedAudio {
         path,
+        timeline: None,
+        damaged_chunks: 0,
         mime_type: audio.mime_type,
-        bytes: audio.bytes.len() as u64,
+        bytes,
         duration_ms: audio.duration_ms,
         converted: audio.converted,
         version,
@@ -558,11 +640,9 @@ mod tests {
         let cache = dir.path().join("cache");
         let chunks = vec![chunk(0, 1_000, "audio/mic/a.wav", a.len() as i64)];
         let first = prepare_playback(&chunks, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
-        assert!(first.path.starts_with(&cache));
+        assert_eq!(first.path, dir.path().join("audio/mic/a.wav"), "one WAV is played as it is");
         assert_eq!(fs::metadata(&first.path).unwrap().len(), first.bytes);
         assert!(first.waveform_peaks.is_some());
-        // Second call is a cache hit (same version, same file) even if the source is gone.
-        fs::remove_file(dir.path().join("audio/mic/a.wav")).unwrap();
         let again = prepare_playback(&chunks, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
         assert_eq!(again, first);
         let meta_path = cache.join(format!("{}.json", first.version));
@@ -576,13 +656,93 @@ mod tests {
         assert_eq!(peaks.len(), 4096);
         assert_eq!(peaks[0], 0.9);
         // New chunk set → new version, old cache files removed.
-        fs::write(dir.path().join("audio/mic/a.wav"), &a).unwrap();
+        fs::write(cache.join("old.wav"), b"pcm").unwrap();
         let mut more = chunks.clone();
         more.push(chunk(2_000, 3_000, "audio/mic/a.wav", a.len() as i64));
         let next = prepare_playback(&more, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
         assert_ne!(next.version, first.version);
-        assert!(!first.path.exists());
         assert_eq!(next.duration_ms, Some(3_000));
+        let files: Vec<_> = fs::read_dir(&cache).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(files, [format!("{}.json", next.version).as_str()], "no audio is written");
+        let hit = prepare_playback(&more, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
+        assert_eq!(hit, next);
+    }
+
+    /// Two tracks with a gap, a rounding step, an old WAV chunk and clipping.
+    fn recorded_session(dir: &Path) -> Vec<AudioChunk> {
+        let mut chunks = Vec::new();
+        for (track, start, samples, ext) in [
+            ("mic", 0, 16_000usize, "opus"),
+            ("mic", 1_000, 8_005, "opus"),
+            ("mic", 1_510, 4_000, "wav"),
+            ("mic", 3_000, 16_000, "opus"),
+            ("zoom", 500, 40_000, "opus"),
+        ] {
+            let pcm: Vec<i16> = (0..samples).map(|i| ((i as f32 * 0.17).sin() * 30_000.0) as i16).collect();
+            let wav = encode_wav_pcm16(&pcm, 16_000, 1);
+            let bytes = if ext == "opus" { crate::opus_chunk::encode(&wav).unwrap() } else { wav };
+            let rel = format!("audio/{track}/{start}.{ext}");
+            fs::create_dir_all(dir.join("audio").join(track)).unwrap();
+            fs::write(dir.join(&rel), &bytes).unwrap();
+            let mut c = chunk(start, start + samples as i64 / 16, &rel, bytes.len() as i64);
+            c.track_id = track.into();
+            chunks.push(c);
+        }
+        chunks
+    }
+
+    #[test]
+    fn on_demand_playback_equals_the_assembled_wav() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = recorded_session(dir.path());
+        for chunks in [&chunks[..], &chunks[..4], &chunks[4..]] {
+            let whole = assemble(chunks, dir.path(), dir.path()).unwrap();
+            let (timeline, damaged) = Timeline::build(chunks, dir.path()).unwrap();
+            assert_eq!((timeline.len(), damaged), (whole.bytes.len() as u64, 0));
+            assert_eq!(Some(timeline.duration_ms()), whole.duration_ms);
+            assert!(timeline.read(0, timeline.len() - 1) == whole.bytes, "same bytes");
+            assert_eq!(timeline.waveform_peaks(WAVEFORM_POINTS), whole.waveform_peaks().unwrap());
+            let end = timeline.len() - 1;
+            for (a, b) in [(0, 1), (3, 43), (40, 47), (44, 44), (45, 46), (31_999, 33_001), (47_001, 60_000), (end, end)] {
+                assert!(timeline.read(a, b) == whole.bytes[a as usize..=b as usize], "{a}-{b}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_damaged_chunk_is_silent_reported_and_not_cached() {
+        let dir = tempfile::tempdir().unwrap();
+        let chunks = &recorded_session(dir.path())[..4];
+        let path = dir.path().join(&chunks[1].relative_path);
+        let good = fs::read(&path).unwrap();
+        let mut bad = good.clone();
+        let middle = bad.len() / 2;
+        bad[middle] ^= 1;
+        fs::write(&path, &bad).unwrap();
+        let cache = dir.path().join("cache");
+        let audio = prepare_playback(chunks, dir.path(), &cache, dir.path()).unwrap();
+        assert_eq!(audio.damaged_chunks, 1);
+        let wav = audio.timeline.unwrap().read(0, audio.bytes - 1);
+        let data = parse_pcm_wav(&wav).unwrap().data;
+        assert!(data[32_000..48_000].iter().all(|b| *b == 0));
+        assert!(data[..32_000].iter().any(|b| *b != 0) && data[96_000..].iter().any(|b| *b != 0));
+        fs::write(&path, &good).unwrap();
+        assert_eq!(prepare_playback(chunks, dir.path(), &cache, dir.path()).unwrap().damaged_chunks, 0);
+        for c in chunks {
+            fs::remove_file(dir.path().join(&c.relative_path)).unwrap();
+        }
+        assert!(Timeline::build(chunks, dir.path()).is_err(), "nothing readable is an error");
+    }
+
+    #[test]
+    fn startup_purge_removes_only_wavs() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("s1")).unwrap();
+        fs::write(dir.path().join("s1/v.wav"), b"x").unwrap();
+        fs::write(dir.path().join("s1/v.json"), b"x").unwrap();
+        purge_cached_wavs(dir.path());
+        purge_cached_wavs(&dir.path().join("missing"));
+        assert!(!dir.path().join("s1/v.wav").exists() && dir.path().join("s1/v.json").exists());
     }
 
     #[test]

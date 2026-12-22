@@ -1034,6 +1034,11 @@ export const SessionDetailPage: React.FC<SessionDetailPageProps> = ({
         {!loading && !audioLoading && !audioDataUrl && (
           <div className="muted sticky-player-note">{t.detail.noAudio}</div>
         )}
+        {sessionAudio && sessionAudio.damagedChunks > 0 && (
+          <div className="muted sticky-player-note" role="status">
+            {translate("detail.damagedAudio", { count: sessionAudio.damagedChunks })}
+          </div>
+        )}
         {decodeResult?.peaks === null && (
           <div className="muted sticky-player-note">{t.detail.waveformUnavailable}</div>
         )}

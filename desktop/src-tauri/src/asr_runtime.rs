@@ -1480,10 +1480,27 @@ impl AsrRuntimeManager {
     }
 }
 
+/// The bundled native engines need the Visual C++ runtime, which a clean Windows may lack.
+pub(crate) fn require_vc_runtime() -> Result<(), String> {
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if ["msvcp140.dll", "vcruntime140_1.dll", "vcomp140.dll"].iter().any(|dll| !system32().join(dll).is_file()) {
+        return Err("Microsoft Visual C++ 再頒布可能パッケージが必要です。インストール後にもう一度お試しください。 / Install the Microsoft Visual C++ Redistributable and try again: https://aka.ms/vs/17/release/vc_redist.x64.exe".into());
+    }
+    Ok(())
+}
+
 /// Extract `.zip` / `.tar.gz` with the OS `tar` (bsdtar on Windows 10+ and macOS handles both;
 /// Linux releases are `.tar.gz` only, for GNU tar). Absolute paths and `..` entries are not extracted
 /// outside `dest` by default.
 pub(crate) fn extract_archive(archive: &Path, dest: &Path) -> Result<(), String> {
+    if archive.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+        // `extract` rejects entries that would land outside `dest`.
+        let failed = |e: String| format!("extracting {} failed: {e}", archive.display());
+        let file = std::fs::File::open(archive).map_err(|e| failed(e.to_string()))?;
+        return zip::ZipArchive::new(file)
+            .and_then(|mut zip| zip.extract(dest))
+            .map_err(|e| failed(e.to_string()));
+    }
     #[cfg(windows)]
     let tar = system32().join("tar.exe");
     #[cfg(not(windows))]

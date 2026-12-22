@@ -2,6 +2,7 @@
 import base64
 import hashlib
 import json
+import os
 import sys
 import time
 from array import array
@@ -40,7 +41,23 @@ def verify(folder, size):
             raise ValueError(f"Moonshine checksum mismatch: {name}")
 
 
+def trust_system_certificates():
+    # requests only trusts its own list, so downloads fail behind a school / company TLS proxy
+    # whose certificate is installed in the OS. Trust the OS store as well.
+    import ssl
+    from requests.adapters import HTTPAdapter
+
+    original = HTTPAdapter.init_poolmanager
+
+    def init_poolmanager(self, *args, **kwargs):
+        kwargs.setdefault("ssl_context", ssl.create_default_context())
+        return original(self, *args, **kwargs)
+
+    HTTPAdapter.init_poolmanager = init_poolmanager
+
+
 def install(folder, size, temp, progress):
+    trust_system_certificates()
     # The caller owns `temp` (same volume as `folder`) and removes it, also after killing us.
     arch = getattr(moon.ModelArch, size.upper() + "_STREAMING")
     for attempt in range(5):
@@ -57,6 +74,17 @@ def install(folder, size, temp, progress):
     for name in HASHES[size]:
         (stage / name).replace(folder / name)
     (folder / "ready").touch()
+
+
+def load(folder, size):
+    # On Windows the native library reads paths as ANSI but receives UTF-8, so a non-ASCII
+    # profile name fails with "Unknown error". Paths relative to the model folder are ASCII.
+    previous = os.getcwd()
+    os.chdir(folder)
+    try:
+        return moon.Transcriber(".", getattr(moon.ModelArch, size.upper() + "_STREAMING"))
+    finally:
+        os.chdir(previous)
 
 
 def serve():
@@ -86,8 +114,7 @@ def serve():
             else:
                 if transcriber is None:
                     verify(folder, size)
-                    arch = getattr(moon.ModelArch, size.upper() + "_STREAMING")
-                    transcriber = moon.Transcriber(folder, arch)
+                    transcriber = load(folder, size)
                 fresh = p["reset"] or stream is None
                 if fresh:
                     if stream is not None:

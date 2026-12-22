@@ -120,12 +120,14 @@ UIは録音・推論の各プロセスと分離する。ワーカーのクラッ
   archive.sqlite3
   recordings/<session_id>/
     manifest.json
-    audio/<track_id>/<chunk_id>.flac
+    audio/<track_id>/<chunk_id>.opus   # 録音は Ogg Opus 16kHz mono 48kbps（取り込みは原本の形式）
     transcript/<revision_id>.json
     summaries/<summary_id>.json
   models/
   exports/
 ```
+
+再生時は、要求された範囲のチャンクだけをその場で復号し、無音補完とトラック合成をした WAV として WebView に渡す。録音の再生用音声はディスクに保存しない（時間軸の配置と波形のみキャッシュ）。読み込めないチャンクは無音で再生し、その箇所数を画面に表示する。録音の保存先にネットワーク上の場所は選べない。
 
 | エンティティ | 主な情報 |
 |---|---|
