@@ -352,6 +352,18 @@ mod tests {
     }
 
     #[test]
+    fn a_database_without_the_probe_marker_is_the_users() {
+        let d = tempfile::tempdir().unwrap();
+        let (cur, target) = (d.path().join("cur"), d.path().join("new"));
+        let user = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&user).unwrap();
+        fs::write(user.join("a.sqlite3"), b"x").unwrap();
+        assert!(validate_target(&cur, &target).is_err());
+        check_recordings_target(&target, "ja").unwrap();
+        assert_eq!(fs::read(user.join("a.sqlite3")).unwrap(), b"x");
+    }
+
+    #[test]
     fn rejects_same_nested_and_non_empty_targets() {
         let d = tempfile::tempdir().unwrap();
         let cur = d.path().join("cur");
