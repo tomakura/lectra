@@ -94,18 +94,23 @@ pub fn validate_target_localized(current: &Path, target: &Path, locale: &str) ->
 }
 
 const PROBE_PREFIX: &str = ".lectra-check-";
+/// Written first, so a folder with data is only treated as ours when the app really made it.
+const PROBE_MARKER: &str = ".probe";
 /// Everything `check_recordings_target` can leave inside its probe folder.
-const PROBE_FILES: &[&str] = &["a.sqlite3", "a.sqlite3-wal", "a.sqlite3-shm", "a.sqlite3-journal", "b.sqlite3"];
+const PROBE_FILES: &[&str] = &[PROBE_MARKER, "a.sqlite3", "a.sqlite3-wal", "a.sqlite3-shm", "a.sqlite3-journal", "b.sqlite3"];
 
-/// A real folder named `.lectra-check-<uuid>` that holds nothing but the probe's own files.
+/// A real folder named `.lectra-check-<uuid>` that is empty, or carries the marker and holds
+/// nothing but the probe's own files.
 /// Anything else belongs to the user and must not be touched.
 fn is_own_probe(path: &Path) -> bool {
     let named = path
         .file_name()
         .and_then(|n| n.to_str()?.strip_prefix(PROBE_PREFIX))
         .is_some_and(|id| uuid::Uuid::parse_str(id).is_ok());
+    let empty = || fs::read_dir(path).is_ok_and(|mut e| e.next().is_none());
     named
         && fs::symlink_metadata(path).is_ok_and(|m| m.is_dir())
+        && (path.join(PROBE_MARKER).is_file() || empty())
         && fs::read_dir(path).is_ok_and(|mut entries| {
             entries.all(|e| {
                 e.is_ok_and(|e| {
@@ -118,8 +123,11 @@ fn is_own_probe(path: &Path) -> bool {
 
 /// Never recursive: a file that appeared meanwhile keeps the folder.
 fn remove_probe(probe: &Path) {
-    for name in PROBE_FILES {
+    for name in PROBE_FILES.iter().filter(|name| **name != PROBE_MARKER) {
         let _ = fs::remove_file(probe.join(name));
+    }
+    if fs::read_dir(probe).is_ok_and(|e| e.count() <= 1) {
+        let _ = fs::remove_file(probe.join(PROBE_MARKER));
     }
     let _ = fs::remove_dir(probe);
 }
@@ -180,6 +188,7 @@ fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
     let probe = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
     let result = (|| -> Result<(), String> {
         fs::create_dir(&probe).map_err(|e| e.to_string())?;
+        fs::write(probe.join(PROBE_MARKER), b"").map_err(|e| e.to_string())?;
         fs::canonicalize(&probe).map_err(|e| e.to_string())?;
         let db = rusqlite::Connection::open(probe.join("a.sqlite3")).map_err(|e| e.to_string())?;
         db.pragma_update(None, "journal_mode", "WAL").map_err(|e| e.to_string())?;
@@ -324,6 +333,7 @@ mod tests {
         let (cur, target) = (d.path().join("cur"), d.path().join("new"));
         let own = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
         fs::create_dir_all(&own).unwrap();
+        fs::write(own.join(PROBE_MARKER), b"").unwrap();
         fs::write(own.join("a.sqlite3"), b"x").unwrap();
         validate_target(&cur, &target).unwrap();
         check_recordings_target(&target, "ja").unwrap();
@@ -333,9 +343,10 @@ mod tests {
             let user = target.join(name);
             fs::create_dir_all(&user).unwrap();
             fs::write(user.join("thesis.txt"), b"x").unwrap();
+            fs::write(user.join("a.sqlite3"), b"x").unwrap();
             assert!(validate_target(&cur, &target).is_err());
             check_recordings_target(&target, "ja").unwrap();
-            assert!(user.join("thesis.txt").exists());
+            assert!(user.join("thesis.txt").exists() && user.join("a.sqlite3").exists());
             fs::remove_dir_all(&user).unwrap();
         }
     }
