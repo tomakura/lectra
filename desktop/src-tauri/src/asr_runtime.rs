@@ -1484,7 +1484,7 @@ impl AsrRuntimeManager {
 pub(crate) fn require_vc_runtime() -> Result<(), String> {
     #[cfg(all(windows, target_arch = "x86_64"))]
     if ["msvcp140.dll", "vcruntime140_1.dll", "vcomp140.dll"].iter().any(|dll| !system32().join(dll).is_file()) {
-        return Err("Microsoft Visual C++ 再頒布可能パッケージが必要です。インストール後にもう一度お試しください。 / Install the Microsoft Visual C++ Redistributable and try again: https://aka.ms/vs/17/release/vc_redist.x64.exe".into());
+        return Err("Microsoft Visual C++ 再頒布可能パッケージが入っていません。インストールしてから、もう一度お試しください。 / Install the Microsoft Visual C++ Redistributable and try again: https://aka.ms/vs/17/release/vc_redist.x64.exe".into());
     }
     Ok(())
 }

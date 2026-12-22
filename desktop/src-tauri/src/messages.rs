@@ -198,10 +198,10 @@ messages! {
         "空のフォルダを選んでください",
         "Pick an empty folder";
     network_location,
-        "ネットワーク上の場所には録音とデータベースを保存できません。この PC に接続されたドライブを選んでください",
+        "ネットワーク上のフォルダは保存先にできません。このパソコンか外付けドライブのフォルダを選んでください",
         "Recordings and the database cannot be kept on a network location. Pick a drive attached to this computer";
     unusable_location(error),
-        "この場所は保存先に使えません。別のドライブを選んでください: {error}",
+        "このフォルダは保存先にできません。別のドライブのフォルダを選んでください（{error}）",
         "This location cannot be used for storage. Pick another drive: {error}";
     copy_failed(error),
         "コピーに失敗しました（元のデータはそのままです）: {error}",
