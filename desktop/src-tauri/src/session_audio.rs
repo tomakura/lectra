@@ -371,6 +371,41 @@ fn extension(chunk: &AudioChunk) -> Option<&str> {
     Path::new(&chunk.relative_path).extension()?.to_str()
 }
 
+/// Recorded audio is played on demand. A single WAV is an import (or a very short old
+/// recording) and plays as it is; other imports are converted.
+fn is_recorded(chunks: &[AudioChunk]) -> bool {
+    chunks.iter().all(|c| matches!(extension(c), Some("opus" | "wav")))
+        && (chunks.len() > 1 || chunks.first().is_some_and(|c| extension(c) == Some("opus")))
+}
+
+/// Delete the whole-recording WAV an older version cached, but only when every original is
+/// still exactly what was recorded. Otherwise the copy may be the last complete audio.
+pub fn drop_redundant_cache(chunks: &[AudioChunk], session_dir: &Path, cache_dir: &Path) -> bool {
+    // Never follow a link: the files behind it are not ours to delete.
+    if !is_recorded(chunks) || !fs::symlink_metadata(cache_dir).is_ok_and(|m| m.is_dir()) {
+        return false;
+    }
+    let version = chunks_fingerprint(chunks);
+    let (meta_path, wav) = (cache_dir.join(format!("{version}.json")), cache_dir.join(format!("{version}.wav")));
+    let Some(meta) = fs::read(&meta_path).ok().and_then(|b| serde_json::from_slice::<CacheMeta>(&b).ok()) else {
+        return false;
+    };
+    let intact = |c: &AudioChunk| {
+        chunk_file(session_dir, c).ok().and_then(|p| fs::read(p).ok()).is_some_and(|bytes| {
+            bytes.len() as i64 == c.bytes && crate::storage::sha256_hex(&bytes) == c.sha256
+        })
+    };
+    if meta.timeline.is_some()
+        || meta.file != format!("{version}.wav")
+        || !chunks.iter().all(intact)
+        || !matches!(Timeline::build(chunks, session_dir), Ok((_, 0)))
+    {
+        return false;
+    }
+    // The next playback lays the recording out again.
+    fs::remove_file(wav).is_ok() && fs::remove_file(meta_path).is_ok()
+}
+
 fn prepared_timeline(timeline: Timeline, version: String, peaks: Option<Vec<f32>>, damaged: usize) -> PreparedAudio {
     PreparedAudio {
         path: PathBuf::new(),
@@ -447,10 +482,7 @@ pub fn prepare_playback(
         }
     }
 
-    // A single WAV is an import (or a very short old recording) and plays as it is.
-    let recorded = chunks.iter().all(|c| matches!(extension(c), Some("opus" | "wav")))
-        && (chunks.len() > 1 || extension(&chunks[0]) == Some("opus"));
-    if recorded {
+    if is_recorded(chunks) {
         let (timeline, damaged) = Timeline::build(chunks, session_dir)?;
         let peaks = Some(timeline.waveform_peaks(WAVEFORM_POINTS));
         // Not cached while something is unreadable: the drive or sync client may recover.
@@ -788,6 +820,43 @@ mod tests {
         std::os::unix::fs::symlink(&elsewhere, &cache).unwrap();
         reset_cache(&cache).unwrap();
         assert!(elsewhere.join("original.wav").exists());
+    }
+
+    #[test]
+    fn an_old_cache_is_dropped_only_while_every_original_is_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("audio/mic")).unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        let bytes = encode_wav_pcm16(&[1; 16_000], 16_000, 1);
+        let chunks: Vec<_> = ["audio/mic/a.wav", "audio/mic/b.wav"]
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                fs::write(dir.path().join(name), &bytes).unwrap();
+                let mut c = chunk(i as i64 * 1_000, (i as i64 + 1) * 1_000, name, bytes.len() as i64);
+                c.sha256 = crate::storage::sha256_hex(&bytes);
+                c
+            })
+            .collect();
+        let version = chunks_fingerprint(&chunks);
+        let (wav, meta) = (cache.join(format!("{version}.wav")), cache.join(format!("{version}.json")));
+        fs::write(&wav, b"whole").unwrap();
+        fs::write(&meta, format!(
+            r#"{{"file":"{version}.wav","mime_type":"audio/wav","bytes":5,"duration_ms":2000,"converted":true,"waveform_peaks":null}}"#
+        )).unwrap();
+
+        // Same size, different content.
+        let mut changed = bytes.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(dir.path().join("audio/mic/b.wav"), &changed).unwrap();
+        assert!(!drop_redundant_cache(&chunks, dir.path(), &cache));
+        assert!(wav.exists() && meta.exists());
+
+        fs::write(dir.path().join("audio/mic/b.wav"), &bytes).unwrap();
+        assert!(drop_redundant_cache(&chunks, dir.path(), &cache));
+        assert!(!wav.exists() && !meta.exists());
+        assert!(prepare_playback(&chunks, dir.path(), &cache, dir.path()).unwrap().timeline.is_some());
     }
 
     #[test]

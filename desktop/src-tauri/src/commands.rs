@@ -661,6 +661,23 @@ impl AppState {
         Ok(prepared)
     }
 
+    /// Free the disk space of the whole-recording WAVs cached by older versions.
+    pub(crate) fn drop_redundant_playback_caches(&self) {
+        let entries = std::fs::read_dir(self.app_dir.join("cache").join("playback"));
+        for entry in entries.into_iter().flatten().flatten() {
+            let Ok(session_id) = entry.file_name().into_string() else { continue };
+            let (chunks, session_dir) = {
+                let store = lock(&self.store);
+                let Ok(chunks) = store.list_audio_chunks(&session_id) else { continue };
+                (chunks, store.session_dir(&session_id))
+            };
+            // Not while this run has the session prepared: the old file may be playing.
+            if !lock(&self.playback).contains_key(&session_id) {
+                session_audio::drop_redundant_cache(&chunks, &session_dir, &entry.path());
+            }
+        }
+    }
+
     pub(crate) fn playback_cache_dir(&self, session_id: &str) -> PathBuf {
         self.app_dir.join("cache").join("playback").join(session_id)
     }

@@ -174,7 +174,9 @@ pub fn run() {
             app.manage(state);
             let cleanup = app.handle().clone();
             std::thread::Builder::new().name("lectra-retention".into()).spawn(move || {
-                if let Err(e) = cleanup.state::<AppState>().cleanup_audio() { eprintln!("Audio retention: {e}"); }
+                let state = cleanup.state::<AppState>();
+                if let Err(e) = state.cleanup_audio() { eprintln!("Audio retention: {e}"); }
+                state.drop_redundant_playback_caches();
             })?;
             let handle = app.handle().clone();
             std::thread::Builder::new()
