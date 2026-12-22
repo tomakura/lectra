@@ -87,6 +87,8 @@ pub struct AppState {
     /// Playback files the `lectra-audio` URI scheme may serve, by session id. Only files
     /// prepared through `prepare_session_audio` are reachable from the WebView.
     pub(crate) playback: Mutex<HashMap<String, session_audio::PreparedAudio>>,
+    /// Held from preparing a session until it is registered, and while cached files are removed.
+    playback_cache: Mutex<()>,
 }
 
 /// Removes the session from the in-progress set when the transcription ends (any path).
@@ -296,6 +298,7 @@ impl AppState {
             mic_capture_error: Mutex::new(None),
             transcribing: Mutex::new(HashSet::new()),
             playback: Mutex::new(HashMap::new()),
+            playback_cache: Mutex::default(),
         }
     }
 
@@ -654,6 +657,7 @@ impl AppState {
                 store.data_dir().join("tmp"),
             )
         };
+        let _cache = lock(&self.playback_cache);
         let prepared =
             session_audio::prepare_playback(&chunks, &session_dir, &self.playback_cache_dir(session_id), &tmp_dir)
                 .map_err(err)?;
@@ -671,9 +675,14 @@ impl AppState {
                 let Ok(chunks) = store.list_audio_chunks(&session_id) else { continue };
                 (chunks, store.session_dir(&session_id))
             };
-            // Not while this run has the session prepared: the old file may be playing.
+            // Checking the originals takes a while, so playback is not blocked until the removal.
+            let Some(files) = session_audio::redundant_cache(&chunks, &session_dir, &entry.path()) else { continue };
+            let _cache = lock(&self.playback_cache);
+            // Not once this run has prepared the session: the old file may be playing.
             if !lock(&self.playback).contains_key(&session_id) {
-                session_audio::drop_redundant_cache(&chunks, &session_dir, &entry.path());
+                for file in files {
+                    let _ = std::fs::remove_file(file);
+                }
             }
         }
     }

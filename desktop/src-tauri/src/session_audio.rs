@@ -378,18 +378,16 @@ fn is_recorded(chunks: &[AudioChunk]) -> bool {
         && (chunks.len() > 1 || chunks.first().is_some_and(|c| extension(c) == Some("opus")))
 }
 
-/// Delete the whole-recording WAV an older version cached, but only when every original is
+/// The files of a whole-recording WAV cached by an older version, only when every original is
 /// still exactly what was recorded. Otherwise the copy may be the last complete audio.
-pub fn drop_redundant_cache(chunks: &[AudioChunk], session_dir: &Path, cache_dir: &Path) -> bool {
+pub fn redundant_cache(chunks: &[AudioChunk], session_dir: &Path, cache_dir: &Path) -> Option<[PathBuf; 2]> {
     // Never follow a link: the files behind it are not ours to delete.
     if !is_recorded(chunks) || !fs::symlink_metadata(cache_dir).is_ok_and(|m| m.is_dir()) {
-        return false;
+        return None;
     }
     let version = chunks_fingerprint(chunks);
     let (meta_path, wav) = (cache_dir.join(format!("{version}.json")), cache_dir.join(format!("{version}.wav")));
-    let Some(meta) = fs::read(&meta_path).ok().and_then(|b| serde_json::from_slice::<CacheMeta>(&b).ok()) else {
-        return false;
-    };
+    let meta = serde_json::from_slice::<CacheMeta>(&fs::read(&meta_path).ok()?).ok()?;
     let intact = |c: &AudioChunk| {
         chunk_file(session_dir, c).ok().and_then(|p| fs::read(p).ok()).is_some_and(|bytes| {
             bytes.len() as i64 == c.bytes && crate::storage::sha256_hex(&bytes) == c.sha256
@@ -400,10 +398,10 @@ pub fn drop_redundant_cache(chunks: &[AudioChunk], session_dir: &Path, cache_dir
         || !chunks.iter().all(intact)
         || !matches!(Timeline::build(chunks, session_dir), Ok((_, 0)))
     {
-        return false;
+        return None;
     }
     // The next playback lays the recording out again.
-    fs::remove_file(wav).is_ok() && fs::remove_file(meta_path).is_ok()
+    Some([wav, meta_path])
 }
 
 fn prepared_timeline(timeline: Timeline, version: String, peaks: Option<Vec<f32>>, damaged: usize) -> PreparedAudio {
@@ -823,7 +821,7 @@ mod tests {
     }
 
     #[test]
-    fn an_old_cache_is_dropped_only_while_every_original_is_intact() {
+    fn an_old_cache_is_redundant_only_while_every_original_is_intact() {
         let dir = tempfile::tempdir().unwrap();
         fs::create_dir_all(dir.path().join("audio/mic")).unwrap();
         let cache = dir.path().join("cache");
@@ -850,12 +848,12 @@ mod tests {
         let mut changed = bytes.clone();
         *changed.last_mut().unwrap() ^= 1;
         fs::write(dir.path().join("audio/mic/b.wav"), &changed).unwrap();
-        assert!(!drop_redundant_cache(&chunks, dir.path(), &cache));
-        assert!(wav.exists() && meta.exists());
+        assert!(redundant_cache(&chunks, dir.path(), &cache).is_none());
 
         fs::write(dir.path().join("audio/mic/b.wav"), &bytes).unwrap();
-        assert!(drop_redundant_cache(&chunks, dir.path(), &cache));
-        assert!(!wav.exists() && !meta.exists());
+        let files = redundant_cache(&chunks, dir.path(), &cache).unwrap();
+        assert_eq!(files, [wav, meta]);
+        files.iter().for_each(|f| fs::remove_file(f).unwrap());
         assert!(prepare_playback(&chunks, dir.path(), &cache, dir.path()).unwrap().timeline.is_some());
     }
 
