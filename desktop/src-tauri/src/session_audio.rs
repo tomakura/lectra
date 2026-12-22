@@ -418,42 +418,43 @@ pub fn prepare_playback(
             chunk_file(session_dir, c).is_ok_and(|p| crate::playback_timeline::chunk_format(&p).is_ok())
         };
         if let Some(layout) = hit.timeline {
-            // Otherwise fall through and rebuild, which counts the damaged chunks.
+            // Otherwise rebuild below, which counts the damaged chunks.
             if chunks.iter().all(readable) {
                 return Ok(prepared_timeline(Timeline::new(layout, session_dir), version, hit.waveform_peaks, 0));
             }
-        }
-        let path = if hit.file.is_empty() {
-            // Served straight from the original (compressed import): no copy was made.
-            chunk_file(session_dir, &chunks[0])?
         } else {
-            cache_dir.join(&hit.file)
-        };
-        if fs::metadata(&path).map(|m| m.len() == hit.bytes).unwrap_or(false) {
-            return Ok(PreparedAudio {
-                path,
-                timeline: None,
-                damaged_chunks: 0,
-                mime_type: hit.mime_type,
-                bytes: hit.bytes,
-                duration_ms: hit.duration_ms,
-                converted: hit.converted,
-                version,
-                waveform_peaks: hit.waveform_peaks.map(|v| {
-                    let n = v.len();
-                    if n <= WAVEFORM_POINTS {
-                        return v;
-                    }
-                    (0..WAVEFORM_POINTS)
-                        .map(|i| {
-                            v[i * n / WAVEFORM_POINTS..(i + 1) * n / WAVEFORM_POINTS]
-                                .iter()
-                                .copied()
-                                .fold(0., f32::max)
-                        })
-                        .collect()
-                }),
-            });
+            let path = if hit.file.is_empty() {
+                // Served straight from the original (compressed import): no copy was made.
+                chunk_file(session_dir, &chunks[0])?
+            } else {
+                cache_dir.join(&hit.file)
+            };
+            if fs::metadata(&path).map(|m| m.len() == hit.bytes).unwrap_or(false) {
+                return Ok(PreparedAudio {
+                    path,
+                    timeline: None,
+                    damaged_chunks: 0,
+                    mime_type: hit.mime_type,
+                    bytes: hit.bytes,
+                    duration_ms: hit.duration_ms,
+                    converted: hit.converted,
+                    version,
+                    waveform_peaks: hit.waveform_peaks.map(|v| {
+                        let n = v.len();
+                        if n <= WAVEFORM_POINTS {
+                            return v;
+                        }
+                        (0..WAVEFORM_POINTS)
+                            .map(|i| {
+                                v[i * n / WAVEFORM_POINTS..(i + 1) * n / WAVEFORM_POINTS]
+                                    .iter()
+                                    .copied()
+                                    .fold(0., f32::max)
+                            })
+                            .collect()
+                    }),
+                });
+            }
         }
     }
 
@@ -740,6 +741,30 @@ mod tests {
             fs::remove_file(dir.path().join(&c.relative_path)).unwrap();
         }
         assert!(Timeline::build(chunks, dir.path()).is_err(), "nothing readable is an error");
+    }
+
+    #[test]
+    fn a_cached_timeline_never_falls_back_to_the_first_track_file() {
+        // Two equally long tracks: the mixed WAV has the same size as either original.
+        let dir = tempfile::tempdir().unwrap();
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(dir.path().join("audio")).unwrap();
+        let wav = encode_wav_pcm16(&vec![100i16; 16_000], 16_000, 1);
+        let chunks: Vec<AudioChunk> = ["mic", "zoom"]
+            .iter()
+            .map(|track| {
+                let rel = format!("audio/{track}.wav");
+                fs::write(dir.path().join(&rel), &wav).unwrap();
+                let mut c = chunk(0, 1_000, &rel, wav.len() as i64);
+                c.track_id = (*track).into();
+                c
+            })
+            .collect();
+        assert_eq!(prepare_playback(&chunks, dir.path(), &cache, dir.path()).unwrap().damaged_chunks, 0);
+        fs::remove_file(dir.path().join("audio/zoom.wav")).unwrap();
+        let again = prepare_playback(&chunks, dir.path(), &cache, dir.path()).unwrap();
+        assert_eq!(again.damaged_chunks, 1);
+        assert!(again.timeline.is_some());
     }
 
     #[test]
