@@ -70,7 +70,7 @@ uv run --directory server --extra dev pytest
 docker compose -f server/docker-compose.yml up --build
 ```
 
-仕様書: [デスクトップ](docs/SPEC-01-desktop.md) / [サーバー](docs/SPEC-02-server.md)
+仕様書: [AGENTS.md](AGENTS.md) / [docs/spec/](docs/spec/)
 
 ## ライセンス
 
