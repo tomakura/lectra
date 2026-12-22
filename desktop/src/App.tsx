@@ -813,8 +813,19 @@ export const App: React.FC = () => {
     }
   }, [recordingState]);
 
+  // Moonshine only transcribes Japanese: first-run setup in English uses Cohere Nano instead.
+  const replacedLiveModel = useRef<string | undefined>(undefined);
   const persistSettings = async (patch: Partial<LocalSettingsState>) => {
     const next = { ...settings, ...patch };
+    if (patch.language && !settings.onboardingCompleted) {
+      if (patch.language === "en" && next.liveAsrModel.startsWith("moonshine-")) {
+        replacedLiveModel.current = next.liveAsrModel;
+        next.liveAsrModel = "cohere-transcribe-2.0-nano";
+      } else if (patch.language === "ja" && replacedLiveModel.current) {
+        next.liveAsrModel = replacedLiveModel.current;
+        replacedLiveModel.current = undefined;
+      }
+    }
     setSettings(next);
     if (patch.language) setAppLocale(resolveLocale(patch.language));
     if (patch.theme) setTheme(patch.theme);

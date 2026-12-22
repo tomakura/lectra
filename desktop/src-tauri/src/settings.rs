@@ -354,7 +354,7 @@ mod tests {
         assert_eq!(s.zoom_join_mic, "mute");
         assert_eq!(s.zoom_join_video, "off");
         assert_eq!(s.retention_days, 365);
-        assert_eq!(s.live_asr_model_id, "cohere-transcribe-2.0-nano");
+        assert_eq!(s.live_asr_model_id, crate::models::default_live_asr_model_id());
     }
 
     #[test]

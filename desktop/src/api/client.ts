@@ -43,7 +43,7 @@ export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && Boolean(window.__TAURI_INTERNALS__);
 }
 
-export const LIVE_ASR_MODEL_ID = "cohere-transcribe-2.0-nano";
+export const LIVE_ASR_MODEL_ID = "moonshine-small-ja";
 
 export interface LiveTranscriptSnapshot {
   session_id: string;

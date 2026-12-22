@@ -381,6 +381,21 @@ pub struct AppSettings {
     pub retention_days: i64,
 }
 
+/// Live preview model for fresh installs: Moonshine where its wheels run, else Cohere Nano.
+pub(crate) fn default_live_asr_model_id() -> &'static str {
+    static ID: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    ID.get_or_init(|| {
+        let macos = if cfg!(target_os = "macos") { crate::model_manager::os_version() } else { None };
+        let issue = crate::python_runtime::moonshine_platform_issue_localized(
+            std::env::consts::OS,
+            std::env::consts::ARCH,
+            macos.as_deref(),
+            "ja",
+        );
+        if issue.is_none() { "moonshine-small-ja" } else { "cohere-transcribe-2.0-nano" }
+    })
+}
+
 impl Default for AppSettings {
     fn default() -> Self {
         Self {
@@ -395,7 +410,7 @@ impl Default for AppSettings {
             embed_execution_target: ExecutionTarget::Local,
             cloud_asr_fallback_enabled: false, // SPEC-01 §4.1 クラウドASRへの自動切替は既定OFF
             asr_model_id: "cohere-transcribe-2.0".into(),
-            live_asr_model_id: "cohere-transcribe-2.0-nano".into(),
+            live_asr_model_id: default_live_asr_model_id().into(),
             live_transcription_enabled: true,
             auto_transcribe_after_recording: true,
             auto_transcribe_on_import: true,
