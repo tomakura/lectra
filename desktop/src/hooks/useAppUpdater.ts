@@ -5,7 +5,7 @@ import { isTauriRuntime } from "../api/client";
 export type UpdateCheckIntervalHours = 0 | 6 | 24 | 168;
 
 export interface UpdateCheckPrefs {
-  /** Default Deny: automatic network checks stay off until the user opts in. */
+  /** Opt-out: on by default; only asks GitHub Releases for the latest version. */
   autoCheck: boolean;
   /** 0 = on startup only; otherwise check interval in hours. */
   intervalHours: UpdateCheckIntervalHours;
@@ -53,11 +53,13 @@ export interface AppUpdaterController {
   dismissHomeNotice: () => void;
 }
 
-const STORAGE_KEY = "lectra.updater.prefs.v1";
+const STORAGE_KEY = "lectra.updater.prefs.v2";
+/** Saved while checks were opt-in. Its on/off value is ignored once, so everyone starts enabled. */
+const LEGACY_STORAGE_KEY = "lectra.updater.prefs.v1";
 const VALID_INTERVALS: readonly UpdateCheckIntervalHours[] = [0, 6, 24, 168];
 
 const DEFAULT_PREFS: UpdateCheckPrefs = {
-  autoCheck: false,
+  autoCheck: true,
   intervalHours: 24,
   lastCheckedAt: null,
   dismissedVersion: null,
@@ -65,14 +67,15 @@ const DEFAULT_PREFS: UpdateCheckPrefs = {
 
 function loadPrefs(): UpdateCheckPrefs {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const current = window.localStorage.getItem(STORAGE_KEY);
+    const raw = current ?? window.localStorage.getItem(LEGACY_STORAGE_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<UpdateCheckPrefs>;
     const interval = VALID_INTERVALS.includes(parsed.intervalHours as UpdateCheckIntervalHours)
       ? (parsed.intervalHours as UpdateCheckIntervalHours)
       : DEFAULT_PREFS.intervalHours;
     return {
-      autoCheck: Boolean(parsed.autoCheck),
+      autoCheck: current === null || Boolean(parsed.autoCheck),
       intervalHours: interval,
       lastCheckedAt: typeof parsed.lastCheckedAt === "string" ? parsed.lastCheckedAt : null,
       dismissedVersion: typeof parsed.dismissedVersion === "string" ? parsed.dismissedVersion : null,
@@ -227,7 +230,7 @@ export function useAppUpdater(): AppUpdaterController {
     }
   }, []);
 
-  // Automatic background update checks when opted in.
+  // Automatic background update checks unless the user turned them off.
   useEffect(() => {
     if (!isTauriRuntime() || !prefs.autoCheck) return;
 
