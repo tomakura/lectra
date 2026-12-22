@@ -2770,6 +2770,14 @@ export const desktopApi = {
     demoTimetableSummary = { ...EMPTY_TIMETABLE_SUMMARY };
   },
 
+  async vcRuntimeMissing(): Promise<boolean> {
+    return isTauriRuntime() ? tauriInvoke<boolean>("vc_runtime_missing") : false;
+  },
+
+  async openVcRuntimeDownload(): Promise<void> {
+    if (isTauriRuntime()) await tauriInvoke("open_vc_runtime_download");
+  },
+
   async openTimetableUrl(url: string): Promise<void> {
     if (isTauriRuntime()) {
       await tauriInvoke("open_timetable_url", { url });

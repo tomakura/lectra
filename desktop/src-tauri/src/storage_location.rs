@@ -188,7 +188,10 @@ fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
         fs::rename(probe.join("a.sqlite3"), probe.join("b.sqlite3")).map_err(|e| e.to_string())
     })();
     remove_probe(&probe);
-    result.map_err(|e| crate::messages::unusable_location(locale, &e))
+    result.map_err(|e| {
+        eprintln!("[lectra] storage check failed: {}", crate::policy::redact_log_message(&e));
+        crate::messages::unusable_location(locale).into()
+    })
 }
 
 /// Recursive copy; returns the total bytes copied. Every file's size is verified.

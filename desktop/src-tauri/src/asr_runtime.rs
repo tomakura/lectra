@@ -1481,12 +1481,15 @@ impl AsrRuntimeManager {
 }
 
 /// The bundled native engines need the Visual C++ runtime, which a clean Windows may lack.
+/// Microsoft's permanent link to the x64 installer.
+pub(crate) const VC_REDIST_URL: &str = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+
 /// `openmp`: also require `vcomp140.dll` (llama.cpp ships its own OpenMP runtime).
 pub(crate) fn require_vc_runtime(openmp: bool) -> Result<(), String> {
     let _ = openmp; // used on Windows x64 only
     #[cfg(all(windows, target_arch = "x86_64"))]
     if ["msvcp140.dll", "vcruntime140_1.dll"].iter().chain(openmp.then_some(&"vcomp140.dll")).any(|dll| !system32().join(dll).is_file()) {
-        return Err("Microsoft Visual C++ 再頒布可能パッケージが入っていません。インストールしてから、もう一度お試しください。 / Install the Microsoft Visual C++ Redistributable and try again: https://aka.ms/vs/17/release/vc_redist.x64.exe".into());
+        return Err(format!("Lectraの実行にはMicrosoft Visual C++ 再頒布可能パッケージが必要です。こちらからインストールしてください: {VC_REDIST_URL} / Lectra needs the Microsoft Visual C++ Redistributable. Install it from: {VC_REDIST_URL}"));
     }
     Ok(())
 }

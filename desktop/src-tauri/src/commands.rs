@@ -2411,6 +2411,21 @@ pub async fn clear_timetable(app: AppHandle) -> Result<(), String> {
     blocking(app, |s| s.clear_timetable()).await
 }
 
+#[tauri::command]
+pub fn vc_runtime_missing() -> bool {
+    crate::asr_runtime::require_vc_runtime(true).is_err()
+}
+
+/// Download the Visual C++ installer in the default browser (fixed Microsoft URL only).
+#[tauri::command]
+pub async fn open_vc_runtime_download(app: AppHandle) -> Result<(), String> {
+    blocking(app, |s| {
+        let locale = s.get_app_settings()?.language;
+        crate::timetable::open_online_url(crate::asr_runtime::VC_REDIST_URL, &locale)
+    })
+    .await
+}
+
 /// Open an online class URL from the currently imported timetable in the OS handler (browser / Zoom).
 /// Only URLs actually present in the stored timetable are allowed.
 #[tauri::command]

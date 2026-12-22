@@ -813,6 +813,15 @@ export const App: React.FC = () => {
     }
   }, [recordingState]);
 
+  // Windows only: rechecked on focus, so the notice goes away after installing.
+  const [vcRuntimeMissing, setVcRuntimeMissing] = useState(false);
+  useEffect(() => {
+    const check = () => void desktopApi.vcRuntimeMissing().then(setVcRuntimeMissing).catch(() => {});
+    check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, []);
+
   // Moonshine only transcribes Japanese: first-run setup in English uses Cohere Nano instead.
   const replacedLiveModel = useRef<string | undefined>(undefined);
   const persistSettings = async (patch: Partial<LocalSettingsState>) => {
@@ -1130,6 +1139,25 @@ export const App: React.FC = () => {
   }, [refreshCore, showError, showToast, t.home.recordingSaved]);
 
   // 1. Minimal boot splash
+  const vcRuntimeNotice = vcRuntimeMissing ? (
+    <section className="card-accent stack-xs" role="alert">
+      <span className="section-label">{t.common.vcRuntimeRequired}</span>
+      <span>
+        {t.common.vcRuntimeLinkBefore}
+        <a
+          href="#"
+          onClick={(e) => {
+            e.preventDefault();
+            void desktopApi.openVcRuntimeDownload().catch(showError);
+          }}
+        >
+          {t.common.vcRuntimeLink}
+        </a>
+        {t.common.vcRuntimeLinkAfter}
+      </span>
+    </section>
+  ) : null;
+
   if (!settingsReady) {
     return (
       <SerendieProvider lang={locale} colorTheme="tsutsuji" colorMode={theme}>
@@ -1154,6 +1182,7 @@ export const App: React.FC = () => {
 
           <main className="onboarding-body">
             <div className="onboarding-container">
+              {vcRuntimeNotice}
               {errorMsg && (
                 <DismissibleBanner
                   type="error"
@@ -1374,6 +1403,7 @@ export const App: React.FC = () => {
 
           <main ref={contentScrollRef} className="content-scroll">
             <div className="content-inner">
+              {vcRuntimeNotice}
               {errorMsg && (
                 <DismissibleBanner
                   type="error"

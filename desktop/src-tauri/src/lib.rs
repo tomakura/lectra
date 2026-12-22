@@ -115,7 +115,7 @@ fn open_store(candidates: &[PathBuf]) -> Result<(LocalStore, PathBuf), String> {
 
 fn unavailable_storage(path: &Path) -> String {
     format!(
-        "保存先のフォルダが見つかりません。外付けドライブやネットワークの接続を確認して、Lectra を起動し直してください。\nThe storage folder is unavailable. Reconnect the drive or network, then start Lectra again.\n{}",
+        "保存先のフォルダが見つかりません。外付けドライブやネットワーク接続を確認し、Lectraを再起動してください。\nThe storage folder is unavailable. Reconnect the drive or network, then start Lectra again.\n{}",
         path.display()
     )
 }
@@ -297,6 +297,8 @@ pub fn run() {
             commands::import_timetable_json,
             commands::clear_timetable,
             commands::open_timetable_url,
+            commands::vc_runtime_missing,
+            commands::open_vc_runtime_download,
             commands::test_zoom_auto_join,
         ])
         .build(tauri::generate_context!());
