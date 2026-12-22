@@ -245,7 +245,7 @@ pub fn ensure_moonshine_localized(app: &Path, cancel: &AtomicBool, locale: &str)
     {
         return Err(issue);
     }
-    crate::asr_runtime::require_vc_runtime()?;
+    crate::asr_runtime::require_vc_runtime(true)?;
     static INSTALL: Mutex<()> = Mutex::new(());
     let _guard = loop {
         match INSTALL.try_lock() {

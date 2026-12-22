@@ -204,6 +204,9 @@ struct Manifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct CurrentPointer {
     variant: LlamaVariant,
+    /// Set only after the Vulkan build failed and this CPU build loaded the model instead.
+    #[serde(default)]
+    fallback: bool,
 }
 
 /// The installed `llama-server` executable, if any.
@@ -214,10 +217,20 @@ pub fn installed_exe(data_dir: &Path) -> Option<PathBuf> {
 fn installed(data_dir: &Path) -> Option<(LlamaVariant, PathBuf)> {
     let root = runtime_root(data_dir);
     let current: CurrentPointer = serde_json::from_slice(&fs::read(root.join(CURRENT_FILE)).ok()?).ok()?;
-    let dir = root.join(current.variant.id());
+    Some((current.variant, variant_exe(&root, current.variant)?))
+}
+
+/// The downloaded executable of `variant`, whether or not it is the selected one.
+fn variant_exe(root: &Path, variant: LlamaVariant) -> Option<PathBuf> {
+    let dir = root.join(variant.id());
     let manifest: Manifest = serde_json::from_slice(&fs::read(dir.join(MANIFEST_FILE)).ok()?).ok()?;
     let exe = dir.join(&manifest.exe);
-    exe.is_file().then_some((current.variant, exe))
+    exe.is_file().then_some(exe)
+}
+
+fn fell_back(data_dir: &Path) -> bool {
+    let current = fs::read(runtime_root(data_dir).join(CURRENT_FILE)).ok();
+    current.and_then(|b| serde_json::from_slice::<CurrentPointer>(&b).ok()).is_some_and(|c| c.fallback)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -338,7 +351,7 @@ impl LlmRuntime {
             build: LLAMA_CPP_BUILD.into(),
             supported: detect_variant().is_some(),
             variant,
-            cpu_fallback: current.is_some() && current == detect_variant().and_then(LlamaVariant::cpu_fallback),
+            cpu_fallback: current.is_some() && fell_back(&self.data_dir),
             downloaded_bytes: i.downloaded,
             total_bytes: variant.map_or(0, |v| v.asset().bytes),
             error: i.error.clone(),
@@ -483,7 +496,7 @@ impl LlmRuntime {
             fs::remove_dir_all(&target).map_err(|e| Failure::Failed(format!("cannot replace {}: {}", target.display(), e)))?;
         }
         fs::rename(&unpacked, &target).map_err(|e| Failure::Failed(format!("cannot install into {}: {}", target.display(), e)))?;
-        write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant }).map_err(|e| Failure::Failed(e.to_string()))?;
+        write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant, fallback: false }).map_err(|e| Failure::Failed(e.to_string()))?;
         Ok(())
     }
 
@@ -546,7 +559,7 @@ impl LlmRuntime {
     /// load the model, the CPU build is installed and kept if it can.
     pub fn ensure_server(self: &Arc<Self>, model: &Path) -> Result<(LlmEndpoint, LlmLease), String> {
         let exe = self.ensure_installed(INSTALL_TIMEOUT)?;
-        crate::asr_runtime::require_vc_runtime()?;
+        crate::asr_runtime::require_vc_runtime(false)?;
         let error = match self.start_server(&exe, model) {
             Err(e) if model.is_file() => e,
             result => return result,
@@ -555,16 +568,25 @@ impl LlmRuntime {
             return Err(error);
         };
         eprintln!("[lectra] {} llama.cpp failed, trying {}: {error}", gpu.id(), cpu.id());
-        self.start_install_from(cpu, format!("{}/{}", RELEASE_BASE_URL, cpu.asset().file_name))?;
-        self.wait(INSTALL_TIMEOUT);
-        match installed(&self.data_dir) {
-            Some((variant, exe)) if variant == cpu => self.start_server(&exe, model).map_err(|e| {
-                // Not the GPU's fault (e.g. a broken model): go back to the faster build.
-                let root = runtime_root(&self.data_dir);
-                let _ = write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant: gpu });
-                e
-            }),
-            _ => Err(error),
+        let root = runtime_root(&self.data_dir);
+        let select = |variant, fallback| write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant, fallback });
+        if variant_exe(&root, cpu).is_none() {
+            self.start_install_from(cpu, format!("{}/{}", RELEASE_BASE_URL, cpu.asset().file_name))?;
+            self.wait(INSTALL_TIMEOUT);
+        }
+        let Some(exe) = variant_exe(&root, cpu) else {
+            return Err(error);
+        };
+        match self.start_server(&exe, model) {
+            Ok(running) => {
+                let _ = select(cpu, true);
+                Ok(running)
+            }
+            // Not the GPU's fault (e.g. a broken model): go back to the faster build.
+            Err(e) => {
+                let _ = select(gpu, false);
+                Err(e)
+            }
         }
     }
 
@@ -727,7 +749,7 @@ mod tests {
             installed_at: String::new(),
         };
         write_json_atomic(&target.join(MANIFEST_FILE), &manifest).unwrap();
-        write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant: LlamaVariant::LinuxVulkan }).unwrap();
+        write_json_atomic(&root.join(CURRENT_FILE), &CurrentPointer { variant: LlamaVariant::LinuxVulkan, fallback: false }).unwrap();
         let model = dir.path().join("m.gguf");
         fs::write(&model, b"x").unwrap();
         let rt = LlmRuntime::new(dir.path(), Arc::new(Fixed(vec![])));

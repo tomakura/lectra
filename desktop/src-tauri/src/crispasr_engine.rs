@@ -273,7 +273,7 @@ impl Server {
         model: &AsrModel,
         #[cfg(unix)] pid_file: Option<&Path>,
     ) -> Result<Self, String> {
-        crate::asr_runtime::require_vc_runtime()?;
+        crate::asr_runtime::require_vc_runtime(true)?;
         let port = TcpListener::bind(("127.0.0.1", 0))
             .and_then(|listener| listener.local_addr())
             .map_err(|e| format!("cannot allocate a CrispASR loopback port: {e}"))?

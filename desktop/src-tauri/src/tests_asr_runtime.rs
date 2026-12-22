@@ -1,12 +1,12 @@
 //! CrispASR runtime tests (DESIGN-crispasr §2). Network only in `#[ignore]` tests.
 
+use std::io::Write as _;
 use crate::asr_runtime::*;
 use crate::model_manager::{DownloadBody, HttpDownloader, ModelDownloader};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::{self, Read};
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 use std::sync::Arc;
 use std::thread;
 use std::time::Duration;
@@ -241,32 +241,18 @@ fn host_variant() -> RuntimeVariant {
     }
 }
 
-fn os_tar() -> PathBuf {
-    if cfg!(windows) {
-        let root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
-        root.join("System32").join("tar.exe")
-    } else {
-        PathBuf::from("/usr/bin/tar")
-    }
-}
-
 /// Archive with the release layout `crispasr-test/<exe>` (a dummy, non-runnable executable).
 fn fake_release_archive(dir: &Path, marker: &str) -> Vec<u8> {
-    let src = dir.join(format!("src-{}", marker));
-    let inner = src.join("crispasr-test");
-    fs::create_dir_all(&inner).unwrap();
-    fs::write(inner.join(host_variant().exe_name()), format!("not a real binary {}", marker)).unwrap();
-    fs::write(inner.join("LICENSE"), "MIT").unwrap();
     let out = dir.join(format!("{}.zip", marker));
-    let st = Command::new(os_tar())
-        .args(["--format", "zip", "-cf"])
-        .arg(&out)
-        .arg("-C")
-        .arg(&src)
-        .arg("crispasr-test")
-        .status()
-        .unwrap();
-    assert!(st.success());
+    let mut zip = zip::ZipWriter::new(fs::File::create(&out).unwrap());
+    let options = zip::write::SimpleFileOptions::default().unix_permissions(0o755);
+    let exe = format!("crispasr-test/{}", host_variant().exe_name());
+    let binary = format!("not a real binary {}", marker);
+    for (name, content) in [(exe.as_str(), binary.as_str()), ("crispasr-test/LICENSE", "MIT")] {
+        zip.start_file(name, options).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap();
     fs::read(out).unwrap()
 }
 

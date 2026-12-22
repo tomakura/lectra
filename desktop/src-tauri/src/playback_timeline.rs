@@ -52,7 +52,7 @@ impl PartialEq for Timeline {
 }
 
 /// `(sample rate, channels, frames)` of a stored chunk, without decoding Opus.
-fn chunk_format(path: &Path) -> Result<(u32, u16, u64), SessionAudioError> {
+pub(crate) fn chunk_format(path: &Path) -> Result<(u32, u16, u64), SessionAudioError> {
     let bytes = std::fs::read(path)?;
     if path.extension().is_some_and(|e| e == "opus") {
         return Ok((crate::audio_capture::TARGET_SAMPLE_RATE, 1, opus_chunk::sample_count(&bytes)?));

@@ -107,14 +107,16 @@ pub fn assemble(chunks: &[AudioChunk], session_dir: &Path, tmp_dir: &Path) -> Re
     let mut ordered: Vec<&AudioChunk> = chunks.iter().collect();
     ordered.sort_by_key(|c| (c.start_ms, c.end_ms));
 
-    let files: Vec<Vec<u8>> = ordered
-        .iter()
-        .map(|c| chunk_file(session_dir, c).and_then(|p| Ok(crate::opus_chunk::read_chunk(&p)?)))
-        .collect::<Result<_, _>>()?;
-    // Stored chunks may be compressed: apply the limit to the decoded size as well.
-    let decoded: u64 = files.iter().map(|b| b.len() as u64).sum();
-    if decoded > MAX_PLAYBACK_BYTES {
-        return Err(SessionAudioError::TooLarge(decoded));
+    // Stored chunks may be compressed: apply the limit to the decoded size while reading.
+    let mut files: Vec<Vec<u8>> = Vec::with_capacity(ordered.len());
+    let mut decoded: u64 = 0;
+    for c in &ordered {
+        let bytes = crate::opus_chunk::read_chunk(&chunk_file(session_dir, c)?)?;
+        decoded += bytes.len() as u64;
+        if decoded > MAX_PLAYBACK_BYTES {
+            return Err(SessionAudioError::TooLarge(decoded));
+        }
+        files.push(bytes);
     }
 
     if files.iter().all(|b| parse_pcm_wav(b).is_some()) {
@@ -412,8 +414,14 @@ pub fn prepare_playback(
         .ok()
         .and_then(|b| serde_json::from_slice::<CacheMeta>(&b).ok())
     {
+        let readable = |c: &AudioChunk| {
+            chunk_file(session_dir, c).is_ok_and(|p| crate::playback_timeline::chunk_format(&p).is_ok())
+        };
         if let Some(layout) = hit.timeline {
-            return Ok(prepared_timeline(Timeline::new(layout, session_dir), version, hit.waveform_peaks, 0));
+            // Otherwise fall through and rebuild, which counts the damaged chunks.
+            if chunks.iter().all(readable) {
+                return Ok(prepared_timeline(Timeline::new(layout, session_dir), version, hit.waveform_peaks, 0));
+            }
         }
         let path = if hit.file.is_empty() {
             // Served straight from the original (compressed import): no copy was made.

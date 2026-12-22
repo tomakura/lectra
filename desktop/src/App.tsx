@@ -817,6 +817,7 @@ export const App: React.FC = () => {
   const replacedLiveModel = useRef<string | undefined>(undefined);
   const persistSettings = async (patch: Partial<LocalSettingsState>) => {
     const next = { ...settings, ...patch };
+    if (patch.liveAsrModel !== undefined) replacedLiveModel.current = undefined;
     if (patch.language && !settings.onboardingCompleted) {
       if (patch.language === "en" && next.liveAsrModel.startsWith("moonshine-")) {
         replacedLiveModel.current = next.liveAsrModel;

@@ -85,12 +85,15 @@ pub fn validate_target_localized(current: &Path, target: &Path, locale: &str) ->
     }
     if target.exists() {
         let mut entries = fs::read_dir(target).map_err(|e| format!("cannot read {}: {}", target.display(), e))?;
-        if entries.next().is_some() {
+        // A probe folder of ours can survive a locked file; it does not make the folder "used".
+        if entries.any(|e| !e.is_ok_and(|e| e.file_name().to_string_lossy().starts_with(PROBE_PREFIX))) {
             return Err(crate::messages::empty_folder(locale).into());
         }
     }
     Ok(())
 }
+
+const PROBE_PREFIX: &str = ".lectra-check-";
 
 /// SQLite's WAL mode does not work over a network filesystem.
 #[cfg(windows)]
@@ -137,10 +140,15 @@ fn is_network_location(path: &Path) -> bool {
 
 /// Try what recording needs (path resolution, WAL database, rename) in the existing folder `target`.
 fn check_recordings_target(target: &Path, locale: &str) -> Result<(), String> {
-    if is_network_location(target) {
+    if is_network_location(&fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf())) {
         return Err(crate::messages::network_location(locale).into());
     }
-    let probe = target.join(format!(".lectra-check-{}", uuid::Uuid::new_v4()));
+    for entry in fs::read_dir(target).into_iter().flatten().flatten() {
+        if entry.file_name().to_string_lossy().starts_with(PROBE_PREFIX) {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+    let probe = target.join(format!("{PROBE_PREFIX}{}", uuid::Uuid::new_v4()));
     let result = (|| -> Result<(), String> {
         fs::create_dir(&probe).map_err(|e| e.to_string())?;
         fs::canonicalize(&probe).map_err(|e| e.to_string())?;
