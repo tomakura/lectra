@@ -358,7 +358,8 @@ fn write_meta(path: &Path, meta: &CacheMeta) -> Result<(), SessionAudioError> {
 
 /// Empty the session's cache folder: files for an older chunk set are no longer valid.
 fn reset_cache(cache_dir: &Path) -> std::io::Result<()> {
-    if cache_dir.is_dir() {
+    // Never follow a link: the files behind it are not ours to delete.
+    if fs::symlink_metadata(cache_dir).is_ok_and(|m| m.is_dir()) {
         for entry in fs::read_dir(cache_dir)?.flatten() {
             let _ = fs::remove_file(entry.path());
         }
@@ -775,6 +776,18 @@ mod tests {
         let audio = prepare_playback(&chunks, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
         assert_eq!(audio.path, cache.join(format!("{version}.wav")));
         assert_eq!(fs::read(&audio.path).unwrap(), b"whole");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resetting_the_cache_does_not_follow_a_link() {
+        let dir = tempfile::tempdir().unwrap();
+        let (elsewhere, cache) = (dir.path().join("elsewhere"), dir.path().join("cache"));
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::write(elsewhere.join("original.wav"), b"x").unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &cache).unwrap();
+        reset_cache(&cache).unwrap();
+        assert!(elsewhere.join("original.wav").exists());
     }
 
     #[test]
