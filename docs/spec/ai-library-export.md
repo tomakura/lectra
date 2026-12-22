@@ -23,7 +23,7 @@ Lectra デスクトップの要約生成、AI チャット、講義ライブラ�
 - **根拠の検証**: 発言を `[S<n>]`（自己発言は `（自分）` 付与）で渡し、出力の `[S<n>]` や範囲指定（最大幅 50）を実在する `(revision_id, segment_id, start_ms, end_ms)` に解決して行末に最大 3 個の `[MM:SS]` チップを付与する。無効な参照は除去し、ワーカー側でも再検証する。
 
 ### レート制限・使用量・ストリーミング
-- **レート制限（`llm_rate.py`, `worker_bridge.rs`）**: 61 秒窓で `per_minute` を制御。送信時刻をワーカーから `request_sent` イベントで Rust に通知し、ワーカー再起動を跨いで直近 120 秒分を保持する。待機中は `stage: "rate_wait"` を通知。HTTP 429 かつ `per_minute` 設定済みなら 1 窓待機して 1 回だけ再試行する。HTTP 5xx（500/502/503/504）は未受信時のみ最大 1 回再試行（429・タイムアウトの自動リトライはしない）。
+- **レート制限（`llm_rate.py`, `worker_bridge.rs`）**: 61 秒窓で `per_minute` を制御。送信時刻をワーカーから `request_sent` イベントで Rust に通知し、ワーカー再起動を跨いで直近 120 秒分を保持する。待機中は `stage: "rate_wait"` を通知。HTTP 429 は `per_minute` 設定済みの場合のみ 1 窓待機して 1 回再試行する（未設定の 429 とタイムアウトは自動再試行しない）。HTTP 5xx（500/502/503/504）は未受信時のみ最大 1 回再試行する。
 - **トークン使用量（`llm_usage.py`）**: 分割要約やツール呼び出しを跨いで `input_tokens` / `output_tokens` を合算する（未報告時は `None`、推測しない）。OpenAI 互換では `stream_options.include_usage` を試し、4xx 拒否時は記憶して以後送らない。
 - **ストリーミング表示**: 0.06 秒間隔で進捗を間引き送信。`reasoning_content` / Anthropic `thinking_delta` / Gemini `thought` / `<think>` タグを思考欄に分離。`StreamedMarkdown` は文字単位で滑らかに描画し、生成途中の `[C<n>]`/`[S<n>]` マーカー除去や未閉じ `**` の補完を行う。
 
@@ -77,5 +77,5 @@ Lectra デスクトップの要約生成、AI チャット、講義ライブラ�
 - **イベント（ワーカー → Rust）**: `progress`（0.06 秒間引き）、`request_sent`（レート制限記録）、`tool_call`（Rust が `tool_result` を返すまで同期応答待ち）。
 - **クラッシュ・出力分離**:
   - 遅延起動の別プロセス。ワーカー側で fd 1 を IPC 専用に複製し、`sys.stdout` を `stderr` に向けることで標準出力の汚染を防ぐ。`stderr` は専用スレッドで常時読み捨て（末尾 240 文字のみマスク保持）。
-  - タイムアウト：既定 120 秒、LLM 要約は 30 分、チャット応答は 10 分。異常終了は最大 3 回まで自動再起動。キャンセル時はプロセスを終了・リセットする。
+  - タイムアウト：既定 120 秒、LLM 要約は 30 分、チャット応答は 10 分。要求中にワーカーが異常終了すると実行中の要求には `WorkerError::Crashed` が返り（自動再試行はしない）、次の呼び出し時に最大 3 回まで自動再起動する。キャンセル時はプロセスを終了・リセットする。
   - 起動解決順：`LECTRA_WORKER_PROGRAM` 環境変数 → 同梱 `vendor/lectra_core` があれば内蔵 Python で実行（未導入時は `LECTRA_RUNTIME_MISSING`） → `uv run --offline --project` で実行。

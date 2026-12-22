@@ -28,7 +28,7 @@ Lectra の任意接続バックエンド（FastAPI API、バックグラウン�
   - `POST /v1/devices/pairing-codes` でワンタイムコード（既定有効期限 300 秒）を発行し、`POST /v1/devices/pair`（未認証）で原子的に消費して `lct_*` トークンを払い出す。
   - `DELETE /v1/devices/{device_id}` で端末を失効させる（冪等）。
 - **ポリシー（`lectra_core/policy.py`, `services/archive.py`）**: グローバル無効化と各拒否フラグが常に勝つ。`remote_audio` / `remote_transcript` / `remote_summary` は `server_sync_allowed` との両立を要求。違反時は `403 policy_denied`。
-- **監査ログ（`services/audit.py`, `api/admin.py`）**: 端末失効・ペアリングコード発行・管理トークン発行・MCP 公開切替・全 MCP ツール呼び出しを記録する。本文・クエリ・トークンは一切記録せず、拒否時は `target_id = None`・`result_count = 0` とする。
+- **監査ログ（`services/audit.py`, `api/admin.py`）**: 端末失効・ペアリングコード発行・管理トークン発行・MCP 公開切替、および Origin・認証検証を通過した既知 MCP ツールの呼び出しを記録する（Origin / 認証拒否や未知ツール名は記録されない）。本文・クエリ・トークンは一切記録せず、拒否時は `target_id = None`・`result_count = 0` とする。
 
 ## 3. 同期・検索・ジョブ API
 
@@ -41,7 +41,7 @@ Lectra の任意接続バックエンド（FastAPI API、バックグラウン�
   - `POST /v1/search`：`fulltext` / `semantic` / `hybrid`（既定）の 3 モード。論理削除されておらず `server_sync_allowed` かつ `remote_transcript_allowed` のセッションの `current_revision_id` のみ対象。埋め込みは `EmbeddingRow`（JSON 保存）または `LocalHashEmbeddingAdapter` で Python 側スコア計算する。
   - `POST /v1/ask`：ローカル検索抜粋の箇条書き応答のみ対応（外部プロバイダーは `403 provider_disabled`）。
 - **ジョブキューとワーカー（`api/jobs.py`, `worker/runner.py`）**:
-  - `POST /v1/jobs`（`Idempotency-Key` 必須）：`asr` / `summarize` / `embed` / `export_sync` を受け付ける（ただし `export_sync` 用のモデル・ワーカーは未実装）。各機能フラグとセッションポリシーを検証。
+  - `POST /v1/jobs`（`Idempotency-Key` 必須）：`asr` / `summarize` / `embed` を受け付ける。`export_sync` は未実装のため、モデル指定の有無にかかわらず `422 model_unavailable` で拒否し、ジョブを作成しない（セッション未存在・所有者不一致は先に別のエラー）。各機能フラグとセッションポリシーを検証。
   - ワーカー API（`/v1/workers/claim`, `heartbeat`, `complete`, `fail`）：リース期限切れジョブを自動回収し、一時障害のみ指数バックオフ（30 秒起点、上限 1,800 秒）で再試行する。
   - `lectra-worker`：`asr`（`faster-whisper`、任意 `[asr]` extra）、`summarize`（`LocalExtractiveLLMAdapter`）、`embed`（`LocalHashEmbeddingAdapter`）を実行する。
 
@@ -50,7 +50,7 @@ Lectra の任意接続バックエンド（FastAPI API、バックグラウン�
 - 単一 Streamable HTTP JSON-RPC 2.0 エンドポイント `POST /mcp`（対応バージョン `2025-06-18`, `2025-03-26`）。
 - ゲート：`mcp_enabled=True`、`Origin` 許可リスト（`cors_origins`）、`lct_mcp_` トークン（`archive:read`）。対象セッションは未削除かつ `server_sync_allowed=True` かつ `mcp_allowed=True` のみ。
 - 読み取り専用ツール 8 種（すべて `readOnlyHint=True`）：`search`、`fetch`、`list_courses`、`list_sessions`、`get_transcript`、`get_summary`、`get_assignments`、`get_recording_metadata`。
-- 1 レスポンス上限 20,000 文字で自動ページング（`next_cursor`）し、全呼び出しを監査ログに記録する。
+- 1 レスポンス上限 20,000 文字で、項目単位のページング（`next_cursor`）を行う。`next_cursor` は切り詰められた本文の続きを返すものではなく、各ツールの切り詰め上限は次の通り：`get_transcript` は発言 9,000 文字（`truncated` 付き、セグメント参照の `fetch` は 12,000 文字まで）、`get_summary` は本文 9,000 文字・引用 40 件まで、`get_assignments` は本文 4,000 文字まで（`truncated` なし）。Origin・認証検証を通過した既知ツールの呼び出しを監査ログに記録する。
 
 ## 5. Google Drive 同期調停（`services/drive_sync.py`, `api/drive.py`）
 

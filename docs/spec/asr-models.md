@@ -70,7 +70,7 @@ Lectra デスクトップの文字起こしエンジン（CrispASR / Moonshine�
 
 ## 5. 自動処理とジョブ管理（`auto_process.rs`, `JobsPage.tsx`）
 
-- 録音終了またはファイル取り込み完了後、`auto_transcribe_after_recording` / `auto_transcribe_on_import` が ON ならバックグラウンドスレッド（`lectra-auto-process`）で **文字起こし（CrispASR, `language="auto"`）→ 要約（テンプレート `講義要約`）** を順次実行する（`embed` は実行しない）。
+- 録音終了またはファイル取り込み完了後、`auto_transcribe_after_recording` / `auto_transcribe_on_import` が ON ならバックグラウンドスレッド（`lectra-auto-process`）で文字起こし（CrispASR, `language="auto"`）を実行し、成功かつ `summary_engine != "none"` の場合のみ続けて要約（テンプレート `講義要約`）を実行する（`summary_engine == "none"` なら要約ジョブは作成しない。`embed` は実行しない）。
 - 同一セッションの同時自動処理は `InFlight` ガードで 1 件に制限する。
 - 要約が `extractive` へフォールバックした場合は、劣化出力を成功扱いしないためジョブを `Failed`（`result_ref` にはフォールバック要約を紐付け）として記録する。
 - **ジョブ画面（`JobsPage.tsx`）**: 状態フィルタ（すべて / 実行中 / 成功 / 失敗）、実行中ジョブがある場合のみ 3 秒ポーリング、失敗した `asr`/`summarize` ジョブの再試行、実行中ジョブのキャンセル、複数試行のエラー履歴展開、完了ジョブの一括クリアに対応。

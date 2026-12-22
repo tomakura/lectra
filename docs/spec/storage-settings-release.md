@@ -27,7 +27,7 @@ Lectra デスクトップのローカル永続化、保存先移動、設定・�
 
 ### 音声保持期間と削除（`maintenance.rs`）
 - **自動クリーンアップ**: `retention_days`（既定 365 日、`0` で無制限、`7..=3650`）。起動時にバックグラウンドスレッドで期限超過セッションの音声ファイル・マニフェスト・再生キャッシュ・`audio_chunks` 行を削除し、文字起こしと要約は保持する（録音中セッションは除外）。あわせて不要な旧全尺 WAV キャッシュも掃除する。
-- **ゴミ箱と完全削除**: 論理削除（`Soft`）で `deleted_at` 設定と未送信アウトボックス取消。完全削除（`Hard`）および「ゴミ箱を空にする」で DB 行・音声ディレクトリ・再生キャッシュを削除し、リモートやエクスポート済みコピーは消えない旨を `DeletionReport` で通知する。
+- **ゴミ箱と完全削除**: 論理削除（`Soft`）で `deleted_at` 設定と未送信アウトボックス取消。個別の完全削除（`Hard`）で DB 行・音声ディレクトリ・再生キャッシュを削除し、リモートやエクスポート済みコピーは消えない旨を `DeletionReport` で通知する。「ゴミ箱を空にする」（`empty_trash`）は各セッションを完全削除したうえで個別の `DeletionReport` は破棄し、削除件数のみを返す。
 
 ## 2. 設定と機密管理（`settings.rs`, `secrets.rs`, `SettingsPage.tsx`）
 
@@ -41,7 +41,7 @@ Lectra デスクトップのローカル永続化、保存先移動、設定・�
 
 ## 3. ポリシーと同期アウトボックス（`policy.rs`, `sync_outbox.rs`）
 
-- **Default Deny（`SessionPolicy`）**: `server_sync_allowed`、`remote_audio_allowed`、`remote_transcript_allowed`、`remote_summary_allowed`、`cloud_ai_allowed`、`cloud_storage_allowed`、`mcp_allowed` の 7 フラグはすべて初期 `false`。リモート送信系（Audio / Transcript / Summary）は `server_sync_allowed` と個別フラグの両方が必要。ただし、全体設定で `summary_engine == "cloud"` を選択した場合は、要約・AI チャット・ライブ Q&A においてセッション個別の `cloud_ai_allowed` を上書きして全講義を許可する（意図的な仕様）。
+- **Default Deny（`SessionPolicy`）**: `server_sync_allowed`、`remote_audio_allowed`、`remote_transcript_allowed`、`remote_summary_allowed`、`cloud_ai_allowed`、`cloud_storage_allowed`、`mcp_allowed` の 7 フラグはすべて初期 `false`。Server 宛ての Audio / Transcript / Summary 送信は `server_sync_allowed` と各個別フラグの両方が必要であり、Google Drive 宛てはデータ種別を問わず `cloud_storage_allowed` のみを検査する。ただし、全体設定で `summary_engine == "cloud"` を選択した場合は、要約・AI チャット・ライブ Q&A においてセッション個別の `cloud_ai_allowed` を上書きして全講義を許可する（意図的な仕様）。
 - **ログマスキングと許可リスト**: `redact_log_message` でエラー・ジョブ履歴・アウトボックスエラー中のトークンや認証ヘッダーを `[REDACTED_SECRET]` に置換する。外部ヘルプリンク（5 件）や macOS 設定 URL（4 件）は固定許可リストのみ。`lectra-audio` プロトコルは登録済みセッションのみ配信する。
 - **同期アウトボックス（`sync_outbox.rs`）**:
   - 対象は `server` と `google_drive`。エンキュー時と送信直前の両方でポリシーを検証し、セッションポリシーで禁止された場合は未送信エントリを即座に `cancelled` にする。
