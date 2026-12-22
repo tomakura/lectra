@@ -236,6 +236,10 @@ impl ModelDownloader for BytesDownloader {
 fn host_variant() -> RuntimeVariant {
     if cfg!(windows) {
         RuntimeVariant::WindowsCpu
+    } else if cfg!(all(target_os = "linux", target_arch = "aarch64")) {
+        RuntimeVariant::LinuxArm64
+    } else if cfg!(target_os = "linux") {
+        RuntimeVariant::LinuxCpu
     } else {
         RuntimeVariant::MacosArm64
     }

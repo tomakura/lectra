@@ -643,7 +643,7 @@ fn split_words(
     Ok(segments)
 }
 
-/// `<pid>\n<exe path>\n`, written atomically.
+/// `<pid>\n<exe path>\n<owning app pid>\n`, written atomically.
 #[cfg(unix)]
 fn write_pid_file(path: &Path, pid: u32, exe: &Path) -> Result<(), String> {
     let fail = |e: io::Error| format!("cannot record the CrispASR server pid in {}: {e}", path.display());
@@ -651,7 +651,7 @@ fn write_pid_file(path: &Path, pid: u32, exe: &Path) -> Result<(), String> {
         fs::create_dir_all(dir).map_err(fail)?;
     }
     let tmp = path.with_extension("pid.tmp");
-    fs::write(&tmp, format!("{pid}\n{}\n", exe.display())).map_err(fail)?;
+    fs::write(&tmp, format!("{pid}\n{}\n{}\n", exe.display(), std::process::id())).map_err(fail)?;
     fs::rename(&tmp, path).map_err(fail)
 }
 
@@ -670,8 +670,10 @@ fn reap_orphaned_server(pid_file: &Path) -> Result<(), String> {
         .and_then(|l| l.trim().parse::<libc::pid_t>().ok())
         .filter(|pid| *pid > 1)
         .zip(lines.next().filter(|exe| !exe.is_empty()));
+    // Records written by older versions have no owner line.
+    let owner = lines.next().and_then(|l| l.trim().parse::<libc::pid_t>().ok());
     if let Some((pid, exe)) = record {
-        match recorded_server_state(pid, exe)? {
+        match recorded_server_state(pid, exe, owner)? {
             RecordedServer::Orphaned => {
                 // The server leads its own process group (`process_group(0)`).
                 unsafe {
@@ -695,7 +697,11 @@ enum RecordedServer {
 }
 
 #[cfg(unix)]
-fn recorded_server_state(pid: libc::pid_t, exe: &str) -> Result<RecordedServer, String> {
+fn recorded_server_state(
+    pid: libc::pid_t,
+    exe: &str,
+    owner: Option<libc::pid_t>,
+) -> Result<RecordedServer, String> {
     let output = Command::new(crate::model_manager::system_tool("ps"))
         .args(["-ww", "-p", &pid.to_string(), "-o", "ppid=,command="])
         .output()
@@ -708,9 +714,15 @@ fn recorded_server_state(pid: libc::pid_t, exe: &str) -> Result<RecordedServer, 
     if !(command.contains(exe) && command.contains("--server")) {
         return Ok(RecordedServer::Gone);
     }
-    // A server whose app died is reparented to launchd/init (pid 1). Any other parent is a live
-    // app instance sharing this data dir, whose server must not be killed.
-    Ok(if ppid == "1" { RecordedServer::Orphaned } else { RecordedServer::OwnedByLiveApp })
+    // A server whose app died gets a new parent: launchd/init, or on Linux a subreaper such as
+    // `systemd --user`. While the parent is still the owner, a live app instance sharing this data
+    // dir is using the server and it must not be killed.
+    let ppid = ppid.parse::<libc::pid_t>().ok();
+    let orphaned = match owner {
+        Some(owner) => ppid != Some(owner),
+        None => ppid == Some(1),
+    };
+    Ok(if orphaned { RecordedServer::Orphaned } else { RecordedServer::OwnedByLiveApp })
 }
 
 #[cfg(test)]

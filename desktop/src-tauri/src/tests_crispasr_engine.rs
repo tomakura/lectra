@@ -380,7 +380,7 @@ mod orphan_reaping {
     fn stops_recorded_orphan_server_and_removes_pid_file() {
         let dir = tempfile::tempdir().unwrap();
         let script = fake_server_script(dir.path());
-        // The intermediate shell exits, so the fake server is reparented to pid 1 like a server
+        // The intermediate shell exits, so the fake server is reparented away from it like a server
         // whose app crashed. `set -m` makes it lead its own process group, as the real one does.
         let output = Command::new("/bin/sh")
             .arg("-c")
