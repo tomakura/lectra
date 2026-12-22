@@ -382,7 +382,8 @@ mod orphan_reaping {
         let script = fake_server_script(dir.path());
         // The intermediate shell exits, so the fake server is reparented away from it like a server
         // whose app crashed. `set -m` makes it lead its own process group, as the real one does.
-        let output = Command::new("/bin/sh")
+        // bash, because dash (`/bin/sh` on Ubuntu) turns job control off without a terminal.
+        let output = Command::new("/bin/bash")
             .arg("-c")
             .arg("set -m; /bin/sh \"$0\" --server </dev/null >/dev/null 2>&1 & echo $!")
             .arg(&script)
@@ -393,6 +394,7 @@ mod orphan_reaping {
         let pid_file = dir.path().join("runtimes").join("crispasr-server.pid");
         write_pid_file(&pid_file, pid as u32, &script).unwrap();
         assert!(is_running(pid));
+        assert_eq!(unsafe { libc::getpgid(pid) }, pid, "fake server does not lead its process group");
 
         reap_orphaned_server(&pid_file).unwrap();
 
