@@ -366,18 +366,6 @@ fn reset_cache(cache_dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(cache_dir)
 }
 
-/// Delete the playback WAVs under `root` (`<app>/cache/playback`): copies left by versions that
-/// cached whole recordings, and conversions of imported files, which are made again on demand.
-pub fn purge_cached_wavs(root: &Path) {
-    for session in fs::read_dir(root).into_iter().flatten().flatten() {
-        for entry in fs::read_dir(session.path()).into_iter().flatten().flatten() {
-            if entry.path().extension().is_some_and(|e| e == "wav") {
-                let _ = fs::remove_file(entry.path());
-            }
-        }
-    }
-}
-
 fn extension(chunk: &AudioChunk) -> Option<&str> {
     Path::new(&chunk.relative_path).extension()?.to_str()
 }
@@ -768,14 +756,25 @@ mod tests {
     }
 
     #[test]
-    fn startup_purge_removes_only_wavs() {
+    fn a_whole_recording_cached_by_an_older_version_survives_damaged_originals() {
         let dir = tempfile::tempdir().unwrap();
-        fs::create_dir_all(dir.path().join("s1")).unwrap();
-        fs::write(dir.path().join("s1/v.wav"), b"x").unwrap();
-        fs::write(dir.path().join("s1/v.json"), b"x").unwrap();
-        purge_cached_wavs(dir.path());
-        purge_cached_wavs(&dir.path().join("missing"));
-        assert!(!dir.path().join("s1/v.wav").exists() && dir.path().join("s1/v.json").exists());
+        let cache = dir.path().join("cache");
+        fs::create_dir_all(&cache).unwrap();
+        // The originals are gone; the cached copy is all that is left to listen to.
+        let chunks = vec![
+            chunk(0, 1_000, "audio/mic/a.wav", 32_044),
+            chunk(1_000, 2_000, "audio/mic/b.wav", 32_044),
+        ];
+        let version = chunks_fingerprint(&chunks);
+        fs::write(cache.join(format!("{version}.wav")), b"whole").unwrap();
+        let meta = format!(
+            r#"{{"file":"{version}.wav","mime_type":"audio/wav","bytes":5,"duration_ms":2000,"converted":true,"waveform_peaks":null}}"#
+        );
+        fs::write(cache.join(format!("{version}.json")), meta).unwrap();
+
+        let audio = prepare_playback(&chunks, dir.path(), &cache, &dir.path().join("tmp")).unwrap();
+        assert_eq!(audio.path, cache.join(format!("{version}.wav")));
+        assert_eq!(fs::read(&audio.path).unwrap(), b"whole");
     }
 
     #[test]

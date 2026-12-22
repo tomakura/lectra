@@ -171,7 +171,6 @@ pub fn run() {
             if let Err(e) = state.asr_runtime.update_on_startup() {
                 eprintln!("[lectra] CrispASR update check failed: {e}");
             }
-            session_audio::purge_cached_wavs(&data_dir.join("cache").join("playback"));
             app.manage(state);
             let cleanup = app.handle().clone();
             std::thread::Builder::new().name("lectra-retention".into()).spawn(move || {

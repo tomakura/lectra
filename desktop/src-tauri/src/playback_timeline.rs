@@ -16,6 +16,9 @@ const HEADER_BYTES: u64 = 44;
 /// in small steps, so the same chunk is needed many times in a row.
 const DECODED_CHUNKS: usize = 8;
 
+/// Shared by every timeline, so opening more sessions does not use more memory.
+static DECODED: Mutex<VecDeque<(PathBuf, Arc<Vec<i16>>)>> = Mutex::new(VecDeque::new());
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Placed {
     /// Position on the timeline and length, in frames.
@@ -36,7 +39,6 @@ pub(crate) struct Layout {
 pub struct Timeline {
     pub(crate) layout: Layout,
     session_dir: PathBuf,
-    decoded: Mutex<VecDeque<(String, Arc<Vec<i16>>)>>,
 }
 
 impl std::fmt::Debug for Timeline {
@@ -65,7 +67,7 @@ pub(crate) fn chunk_format(path: &Path) -> Result<(u32, u16, u64), SessionAudioE
 
 impl Timeline {
     pub(crate) fn new(layout: Layout, session_dir: &Path) -> Self {
-        Self { layout, session_dir: session_dir.to_path_buf(), decoded: Mutex::default() }
+        Self { layout, session_dir: session_dir.to_path_buf() }
     }
 
     /// Lay out `chunks`. Also returns how many of them cannot be read; those play as silence.
@@ -151,17 +153,21 @@ impl Timeline {
 
     /// Samples of a chunk; empty (silence) when it cannot be read.
     fn chunk(&self, path: &str) -> Arc<Vec<i16>> {
-        let lock = || self.decoded.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, samples)) = lock().iter().find(|(p, _)| p == path) {
+        let lock = || DECODED.lock().unwrap_or_else(|e| e.into_inner());
+        let file = self.session_dir.join(path);
+        if let Some((_, samples)) = lock().iter().find(|(p, _)| *p == file) {
             return Arc::clone(samples);
         }
-        let samples = opus_chunk::read_samples(&self.session_dir.join(path)).unwrap_or_else(|e| {
-            eprintln!("[lectra] unreadable audio chunk {path}: {e}");
-            Vec::new()
-        });
-        let samples = Arc::new(samples);
+        let samples = match opus_chunk::read_samples(&file) {
+            Ok(samples) => Arc::new(samples),
+            // Not kept: a disconnected drive may come back.
+            Err(e) => {
+                eprintln!("[lectra] unreadable audio chunk {path}: {e}");
+                return Arc::default();
+            }
+        };
         let mut decoded = lock();
-        decoded.push_back((path.to_owned(), Arc::clone(&samples)));
+        decoded.push_back((file, Arc::clone(&samples)));
         if decoded.len() > DECODED_CHUNKS {
             decoded.pop_front();
         }
