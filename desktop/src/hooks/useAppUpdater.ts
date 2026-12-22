@@ -7,7 +7,7 @@ export type UpdateCheckIntervalHours = 0 | 6 | 24 | 168;
 export interface UpdateCheckPrefs {
   /** Opt-out: on by default; only asks GitHub Releases for the latest version. */
   autoCheck: boolean;
-  /** 0 = on startup only; otherwise check interval in hours. */
+  /** 0 = on startup only; otherwise also check at this interval (hours) while running. */
   intervalHours: UpdateCheckIntervalHours;
   lastCheckedAt: string | null;
   dismissedVersion: string | null;
@@ -104,7 +104,6 @@ function normalizeReleaseNotes(body: string | undefined): string {
 }
 
 function isCheckDue(prefs: UpdateCheckPrefs, nowMs: number): boolean {
-  if (prefs.intervalHours === 0) return true;
   if (!prefs.lastCheckedAt) return true;
   const lastMs = Date.parse(prefs.lastCheckedAt);
   if (!Number.isFinite(lastMs)) return true;
@@ -237,13 +236,13 @@ export function useAppUpdater(): AppUpdaterController {
     const runIfDue = () => {
       const currentPrefs = prefsRef.current;
       if (!currentPrefs.autoCheck) return;
-      if (currentPrefs.intervalHours === 0) {
-        if (checkedOnLaunchRef.current) return;
+      // Every launch checks once; the interval only applies while the app keeps running.
+      if (!checkedOnLaunchRef.current) {
         checkedOnLaunchRef.current = true;
         void checkForUpdates({ silent: true });
         return;
       }
-      if (isCheckDue(currentPrefs, Date.now())) {
+      if (currentPrefs.intervalHours > 0 && isCheckDue(currentPrefs, Date.now())) {
         void checkForUpdates({ silent: true });
       }
     };
