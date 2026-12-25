@@ -18,6 +18,18 @@
 - **macOS で初めて開くとき**: 自己署名アプリのため初回は警告が出ます。「システム設定 > プライバシーとセキュリティ」下部の **「このまま開く」** を押してください。「壊れているため開けません」と表示される場合は、ターミナルで `xattr -cr /Applications/Lectra.app` を実行してから開いてください。
 - **Linux**: Zoom 音声の収録には PulseAudio / PipeWire の `pactl`・`parec`（`pulseaudio-utils`）、X11 での Zoom ウィンドウ名取得には `wmctrl` が必要です。
 
+### Arch Linux
+
+`packaging/arch/PKGBUILD` で、配布している `.deb` を pacman のパッケージにしてインストールできます。
+
+```sh
+git clone https://github.com/tomakura/lectra.git
+cd lectra/packaging/arch
+makepkg -si
+```
+
+アプリ内更新は `.deb` 向けのため、Arch では使えません。更新するときは、`PKGBUILD` の `pkgver` を書き換えて `updpkgsums`（`pacman-contrib`）を実行してから、`makepkg -si` し直してください。
+
 ## できること
 
 - **録音・ファイル取り込み**: Zoom 会議の音声やマイク入力を省容量の Ogg Opus で録音できます。既存の音声・動画ファイル（WAV / FLAC / MP3 / M4A / MP4 / MOV / OGG / AAC）の取り込みやドラッグ＆ドロップにも対応しています。

@@ -1,0 +1,23 @@
+pkgname=lectra-bin
+pkgver=2.8.0
+pkgrel=1
+pkgdesc='Local-first lecture recording, transcription and summarization (upstream binary)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/tomakura/lectra'
+license=('MIT')
+depends=('webkit2gtk-4.1' 'gtk3' 'libsoup3' 'alsa-lib' 'dbus' 'wayland' 'glib2' 'cairo' 'gdk-pixbuf2'
+         'gcc-libs' 'glibc' 'hicolor-icon-theme' 'gstreamer' 'gst-plugins-base' 'gst-plugins-good'
+         'ffmpeg' 'libpulse')
+optdepends=('wmctrl: read Zoom window titles on X11')
+provides=('lectra')
+conflicts=('lectra')
+options=('!strip' '!debug')
+_base="$url/releases/download/v$pkgver"
+source_x86_64=("$_base/Lectra_${pkgver}_amd64.deb")
+source_aarch64=("$_base/Lectra_${pkgver}_arm64.deb")
+sha256sums_x86_64=('045c61a3b1a91ae447747e68d16a1dfe2c6ac69877ffa48ef5d89775c31ab258')
+sha256sums_aarch64=('2d4f86107094dd61a7bf4e577858103bd072f756127875658a3ded4269bb75f1')
+
+package() {
+  bsdtar -xf data.tar.* -C "$pkgdir"
+}
